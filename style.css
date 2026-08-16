@@ -196,10 +196,7 @@ a.author {
   border-radius: 4px;
 }
 
-/* =========================================================
-   การ์ดแสดงผลข้อความ/รูปภาพ/วิดีโอ (Random Card System)
-   ========================================================= */
-
+/* Random Card System */
 .random-card {
   position: fixed;
   z-index: 100;
@@ -226,13 +223,12 @@ a.author {
   margin-bottom: 8px;
 }
 
-/* ควบคุมการแสดงผล รูปภาพ / วิดีโอ */
 .random-card img, 
 .random-card video {
   width: 100%;
   height: auto;
   max-height: 380px;
-  object-fit: contain; /* รักษาสัดส่วนจริง ไม่เบี้ยว ไม่โดนครอบตัด */
+  object-fit: contain;
   border-radius: 8px;
   margin-bottom: 8px;
   display: block;
@@ -246,7 +242,6 @@ a.author {
   white-space: pre-line;
 }
 
-/* หลอดเวลา */
 .card-progress {
   position: absolute;
   bottom: 0;
@@ -268,4 +263,182 @@ a.author {
   5% { opacity: 1; transform: scale(1); }
   92% { opacity: 1; transform: scale(1); }
   100% { opacity: 0; transform: scale(0.9); }
+}
+
+/* =========================================================
+   Music Player Controller & Seek Bar
+   ========================================================= */
+
+#music-player-container {
+  position: fixed;
+  bottom: 20px;
+  left: 20px;
+  background: rgba(0, 0, 0, 0.85);
+  border: 1px solid #f3d163;
+  padding: 14px 18px;
+  border-radius: 12px;
+  z-index: 1000;
+  color: #fff;
+  box-shadow: 0 0 15px rgba(243, 209, 99, 0.4);
+  width: 320px;
+}
+
+.now-playing {
+  font-size: 0.85rem;
+  margin-bottom: 8px;
+  color: #f3d163;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* สไตล์หลอดเวลาเพลง */
+.progress-container {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 0.75rem;
+  color: #ccc;
+}
+
+#seek-bar {
+  flex-grow: 1;
+  height: 5px;
+  appearance: none;
+  background: rgba(255, 255, 255, 0.3);
+  border-radius: 5px;
+  outline: none;
+  cursor: pointer;
+}
+
+#seek-bar::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #f3d163;
+  cursor: pointer;
+}
+
+.player-controls {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.player-controls button {
+  flex: 1;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid #f3d163;
+  color: #fff;
+  padding: 6px 0;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 0.8rem;
+  transition: all 0.2s ease;
+}
+
+.player-controls button:hover {
+  background: #f3d163;
+  color: #000;
+}
+
+.playlist-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 90%;
+  max-width: 420px;
+  background: rgba(10, 10, 10, 0.95);
+  border: 1px solid #f3d163;
+  border-radius: 12px;
+  padding: 16px;
+  z-index: 20000;
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 0 25px rgba(243, 209, 99, 0.3);
+}
+
+.playlist-modal.hidden { display: none; }
+
+.playlist-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  border-bottom: 1px solid rgba(255,255,255,0.2);
+  padding-bottom: 8px;
+}
+
+.playlist-header h3 {
+  font-size: 1.1rem;
+  color: #f3d163;
+}
+
+#btn-close-playlist {
+  background: transparent;
+  border: none;
+  color: #fff;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+#playlist-items {
+  list-style: none;
+  overflow-y: auto;
+  max-height: 50vh;
+}
+
+.song-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px;
+  margin-bottom: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 6px;
+  border-left: 3px solid transparent;
+}
+
+.song-item.active {
+  border-left-color: #f3d163;
+  background: rgba(243, 209, 99, 0.15);
+}
+
+.song-info-text {
+  cursor: pointer;
+  flex-grow: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.song-info-text strong {
+  font-size: 0.9rem;
+  color: #fff;
+}
+
+.song-info-text small {
+  font-size: 0.75rem;
+  color: #aaa;
+}
+
+.song-actions button {
+  background: rgba(255,255,255,0.1);
+  border: 1px solid rgba(243, 209, 99, 0.5);
+  color: #fff;
+  cursor: pointer;
+  margin-left: 4px;
+  padding: 3px 8px;
+  font-size: 0.75rem;
+  border-radius: 4px;
+}
+
+.song-actions button:hover {
+  background: #f3d163;
+  color: #000;
 }
