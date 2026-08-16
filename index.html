@@ -7,6 +7,9 @@
   <link rel="icon" type="image/jpeg" href="icon1.jpg">
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;800&display=swap" rel="stylesheet"> 
   <link rel="stylesheet" href="style.css"> 
+
+  <!-- โหลด YouTube Iframe Player API ตัวเดียวที่ <head> -->
+  <script src="https://www.youtube.com/iframe_api"></script>
 </head> 
 <body>
   <video autoplay loop muted playsinline id="bg-video">
@@ -21,28 +24,67 @@
   <canvas id="canvas"></canvas>
   
   <div class="wrapper" id="main-wrapper">
-    <div class="wrapper">
-     <img src="qr.png" alt="QR Code" class="qr-code">
-      <a href="test.html" class="author">-</a>
-      <div class="heading"> 
-        <h3>Countdown!!!!!</h3>
-        <br><br>
-        <h1>2027 is coming in . . .</h1>
-      </div> 
-      <div class="countdown"> 
-        <div class="box"> <span class="num" id="day-box">00</span> <span class="text">Days</span> </div> 
-        <div class="box"> <span class="num" id="hr-box">00</span> <span class="text">Hours</span> </div> 
-        <div class="box"> <span class="num" id="min-box">00</span> <span class="text">Minutes</span> </div> 
-        <div class="box"> <span class="num" id="sec-box">00</span> <span class="text">Seconds</span> </div> 
-      </div> 
-    </div>
+    <img src="qr.png" alt="QR Code" class="qr-code">
+    <a href="test.html" class="author">-</a>
+    <div class="heading"> 
+      <h3>Countdown!!!!!</h3>
+      <br><br>
+      <h1>2027 is coming in . . .</h1>
+    </div> 
+    <div class="countdown"> 
+      <div class="box"> <span class="num" id="day-box">00</span> <span class="text">Days</span> </div> 
+      <div class="box"> <span class="num" id="hr-box">00</span> <span class="text">Hours</span> </div> 
+      <div class="box"> <span class="num" id="min-box">00</span> <span class="text">Minutes</span> </div> 
+      <div class="box"> <span class="num" id="sec-box">00</span> <span class="text">Seconds</span> </div> 
+    </div> 
   </div>
 
+  <!-- ซ่อน YouTube Player ไว้เบื้องหลังอย่างถูกต้อง (ย้ายพิกัดออกนอกจอ ไม่ใช้ display:none) -->
+  <div id="yt-player-container" style="position: absolute; top: -9999px; left: -9999px; width: 1px; height: 1px; overflow: hidden; pointer-events: none;">
+    <div id="youtube-player"></div>
+  </div>
+
+  <!-- HTML Audio สำหรับไฟล์ mp3/wav ทั่วไป -->
+  <audio id="bg-music-player" preload="auto"></audio>
+
+  <!-- Music Player Controller Bar -->
+  <div id="music-player-container">
+    <div class="now-playing">
+      <span id="music-status">กำลังเล่น:</span>
+      <span id="current-song-title">ไม่มีเพลงในคิว</span>
+    </div>
+
+    <div class="progress-container">
+      <span id="current-time">0:00</span>
+      <input type="range" id="seek-bar" value="0" min="0" max="100" step="0.1">
+      <span id="total-duration">0:00</span>
+    </div>
+
+    <div class="player-controls">
+      <button id="btn-prev">ย้อนกลับ</button>
+      <button id="btn-play-pause">เล่น</button>
+      <button id="btn-next">ข้าม</button>
+      <button id="btn-toggle-playlist">คิวเพลง</button>
+    </div>
+    <input type="range" id="volume-bar" min="0" max="1" step="0.05" value="1">
+  </div>
+
+  <!-- Modal แสดงคิวเพลง -->
+  <div id="playlist-modal" class="playlist-modal hidden">
+    <div class="playlist-header">
+      <h3>รายการเพลงทั้งหมด</h3>
+      <button id="btn-close-playlist">ปิด</button>
+    </div>
+    <ul id="playlist-items"></ul>
+  </div>
+
+  <!-- ไฟล์เสียงเอฟเฟกต์นับถอยหลัง -->
   <audio id="sound-10min" src="song/audio_10m.wav" preload="auto"></audio>
   <audio id="sound-5min" src="song/audio_5m.wav" preload="auto"></audio>
   <audio id="sound-1min" src="song/audio_1m.wav" preload="auto"></audio>
   <audio id="countdown_10s" src="song/countdown_10s.wav" preload="auto"></audio>
-  
+
+  <!-- เรียกใช้งาน script.js -->
   <script type="module" src="script.js"></script> 
 </body>
 </html>
