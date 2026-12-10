@@ -5,10 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0"> 
   <title>HAPPY NEW YEAR 2027</title> 
   <link rel="icon" type="image/jpeg" href="icon1.jpg">
-  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;800&display=swap" rel="stylesheet"> 
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;800&family=Inter:wght@900&display=swap" rel="stylesheet"> 
   <link rel="stylesheet" href="style.css"> 
 
-  <!-- โหลด YouTube Iframe Player API ตัวเดียวที่ <head> -->
   <script src="https://www.youtube.com/iframe_api"></script>
 </head> 
 <body>
@@ -39,12 +38,11 @@
     </div> 
   </div>
 
-  <!-- ซ่อน YouTube Player ไว้เบื้องหลังอย่างถูกต้อง (ย้ายพิกัดออกนอกจอ ไม่ใช้ display:none) -->
   <div id="yt-player-container" style="position: absolute; top: -9999px; left: -9999px; width: 1px; height: 1px; overflow: hidden; pointer-events: none;">
     <div id="youtube-player"></div>
   </div>
 
-  <!-- HTML Audio สำหรับไฟล์ mp3/wav ทั่วไป -->
+  <!-- HTML Audio สำหรับไฟล์ mp3/wav -->
   <audio id="bg-music-player" preload="auto"></audio>
 
   <!-- Music Player Controller Bar -->
@@ -84,7 +82,11 @@
   <audio id="sound-1min" src="song/audio_1m.wav" preload="auto"></audio>
   <audio id="countdown_10s" src="song/countdown_10s.wav" preload="auto"></audio>
 
-  <!-- เรียกใช้งาน script.js -->
+  <!-- ฉากปีใหม่ 2026 -> 2027 -->
+  <canvas id="finale"></canvas>
+  <audio id="final-music" src="final.mp3" preload="auto"></audio>
+  <button id="sound-unlock" type="button" hidden>🔊 แตะเพื่อเปิดเสียง</button>
+
   <script type="module" src="script.js"></script> 
 </body>
 </html>
