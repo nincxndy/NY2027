@@ -2,19 +2,20 @@ import { db } from './firebase-config.js';
 import { collection, onSnapshot, query, orderBy, doc, deleteDoc } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
 let isSoundPlaying = false;
+let isTimeUp = false; // เป็น true เมื่อถึงเวลา เพื่อหยุดเพลงและไม่ให้เริ่มใหม่
 let dayBox = document.getElementById("day-box");
 let hrBox = document.getElementById("hr-box");
 let minBox = document.getElementById("min-box");
 let secBox = document.getElementById("sec-box");
 
-let endDate = new Date(2027, 0, 1, 0, 0, 0); 
+// เวลาเป้าหมาย (เดือนเริ่มที่ 0 = มกราคม) ปีใหม่จริงใช้ new Date(2027, 0, 1, 0, 0, 0)
+let endDate = new Date(2027, 0, 1, 0, 0, 0);
 let endTime = endDate.getTime();
 
-let s10m = document.getElementById("sound-10min");
-let s5m = document.getElementById("sound-5min");
+// เสียงแจ้งเตือน: เหลือ 1 นาที และ 10 วินาที เท่านั้น
 let s1m = document.getElementById("sound-1min");
 let s10s = document.getElementById("countdown_10s");
-let alert10 = false, alert5 = false, alert1 = false;
+let alert1 = false;
 let addZeroes = (num) => (num < 10 ? `0${num}` : num);
 
 const startOverlay = document.getElementById("start-overlay");
@@ -25,9 +26,7 @@ let currentIndex = 0;
 let cardTimer = null;
 let nextCardTimer = null;
 
-// =========================================================
-// 1. ระบบ Music Player (เล่นต่อไม่ลบ + ข้ามเวลา + แจ้งเตือน + ปรับความดัง)
-// =========================================================
+
 let playlist = []; 
 let currentTrackIndex = 0; 
 let currentTrack = null; 
@@ -36,7 +35,7 @@ let ytPlayer = null;
 let isYTReady = false;
 let progressInterval = null;
 let isSeeking = false; 
-let currentVolume = 1.0; // ค่าเริ่มต้นความดัง (1.0 = 100%)
+let currentVolume = 1.0;
 
 const bgMusicPlayer = document.getElementById('bg-music-player');
 const currentSongTitleEl = document.getElementById('current-song-title');
@@ -47,9 +46,96 @@ const currentTimeEl = document.getElementById('current-time');
 const totalDurationEl = document.getElementById('total-duration');
 const volumeBar = document.getElementById('volume-bar'); // ปุ่มปรับความดัง (ถ้ามีใน HTML)
 
+// =========================================================
+// ระบบเสียงกลาง: ปลดล็อกตอนกดปุ่มเริ่ม และลองใหม่ถ้าโดนบล็อก
+// =========================================================
+const finalMusic = document.getElementById("final-music");
+const unlockBtn = document.getElementById("sound-unlock");
+const FINAL_MUSIC_VOLUME = 0.75; // ความดังเพลงตอนจบ (0.0 - 1.0)
+
+// เพลงต่อจาก final.mp3
+const afterMusic = new Audio("ss.mp3");
+afterMusic.preload = "auto";
+const AFTER_MUSIC_VOLUME = 0.75;
+const OVERLAP_SECONDS = 1; // เริ่ม ss.mp3 ก่อน final.mp3 จบกี่วินาที
+let afterMusicStarted = false;
+let overlapTimer = null;
+
+function playAfterMusic() {
+  if (afterMusicStarted) return;
+  afterMusicStarted = true;
+  clearInterval(overlapTimer);
+  safePlay(afterMusic, AFTER_MUSIC_VOLUME);
+}
+
+function playFinalThenAfter() {
+  finalMusic.currentTime = 0;
+  finalMusic.addEventListener("ended", playAfterMusic); // กันพลาด
+  overlapTimer = setInterval(() => {
+    const left = finalMusic.duration - finalMusic.currentTime;
+    if (!finalMusic.paused && left <= OVERLAP_SECONDS) playAfterMusic();
+  }, 50);
+  safePlay(finalMusic, FINAL_MUSIC_VOLUME).then(ok => {
+    if (!ok && finalMusic.error) playAfterMusic(); // ไม่มีไฟล์ final.mp3 ให้เล่น ss.mp3 เลย
+  });
+}
+const SILENT_WAV = "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==";
+const blocked = new Map(); // เสียงที่โดนบล็อก รอผู้ใช้แตะจอ
+let audioCtx = null;
+
+function getAudioCtx() {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!audioCtx && AudioCtx) audioCtx = new AudioCtx();
+  if (audioCtx && audioCtx.state !== "running") audioCtx.resume().catch(() => {});
+  return audioCtx;
+}
+
+function queueRetry(key, retry) {
+  blocked.set(key, retry);
+  if (unlockBtn) unlockBtn.hidden = false;
+}
+
+function retryBlocked() {
+  if (audioCtx && audioCtx.state !== "running") audioCtx.resume().catch(() => {});
+  const jobs = [...blocked.values()];
+  blocked.clear();
+  if (unlockBtn) unlockBtn.hidden = true;
+  jobs.forEach(job => job());
+}
+["click", "touchend", "keydown"].forEach(ev => window.addEventListener(ev, retryBlocked));
+
+function safePlay(audio, volume = 1.0) {
+  if (!audio) return Promise.resolve(false);
+  audio.dataset.priming = "";
+  audio.muted = false;
+  audio.volume = volume;
+  return audio.play().then(() => true).catch(err => {
+    console.warn("Sound error:", err);
+    if (err.name === "NotAllowedError") queueRetry(audio, () => safePlay(audio, volume));
+    return false;
+  });
+}
+
+// ต้องเรียกจากการกดปุ่มโดยตรง
+function unlockAllAudio() {
+  getAudioCtx();
+  if (bgMusicPlayer && !bgMusicPlayer.getAttribute("src")) bgMusicPlayer.src = SILENT_WAV;
+  [s1m, s10s, finalMusic, afterMusic, bgMusicPlayer].filter(Boolean).forEach(audio => {
+    audio.dataset.priming = "1";
+    audio.muted = true;
+    audio.play().then(() => {
+      if (audio.dataset.priming !== "1") return; // ถูกใช้เล่นจริงไปแล้ว ห้ามหยุด
+      audio.pause();
+      audio.currentTime = 0;
+      audio.muted = false;
+      audio.dataset.priming = "";
+    }).catch(e => console.log("Unlock sound notice:", e));
+  });
+}
+
 function getYouTubeVideoId(url) {
   if (!url) return null;
-  const regExp = /^.*(?:youtu\.be\/|v\/|u\/\w\/|embed\/|shorts\/|watch\?v=|&v=|music\.youtube\.com\/watch\?v=)([^#&?]*).*/;
+  const regExp = /^.*(?:youtu\.be\/|v\/|u\/\w\/|embed\/|shorts\/|live\/|watch\?v=|&v=|music\.youtube\.com\/watch\?v=)([^#&?]*).*/;
   const match = url.match(regExp);
   return (match && match[1].length === 11) ? match[1] : null;
 }
@@ -112,15 +198,16 @@ function initYouTubePlayer() {
 }
 
 function handleSongEnded() {
+  if (isTimeUp || !currentTrack) return;
   playNextTrack();
 }
 
-function handleSongFailed(track) {
+function handleSongFailed(track, reason = "ลิงก์ไม่ใช่ไฟล์เสียง หรือเปิดไม่ได้") {
   if (!track) return;
   track.isUnplayable = true;
 
   if (currentSongTitleEl) {
-    currentSongTitleEl.textContent = `⚠️ เล่นไม่ได้: ${track.title} (โดย: ${track.sender})`;
+    currentSongTitleEl.textContent = `⚠️ เล่นไม่ได้: ${track.title} (${reason})`;
   }
   renderPlaylistUI();
 
@@ -133,7 +220,13 @@ function handleSongFailed(track) {
 
 function handleYTError(e) {
   console.warn("YouTube Error Code:", e.data);
-  handleSongFailed(currentTrack);
+  const reasons = {
+    2: "ลิงก์ YouTube ผิด",
+    100: "คลิปถูกลบหรือเป็นส่วนตัว",
+    101: "เจ้าของคลิปไม่ให้เล่นนอก YouTube",
+    150: "เจ้าของคลิปไม่ให้เล่นนอก YouTube"
+  };
+  handleSongFailed(currentTrack, reasons[e.data] || `YouTube error ${e.data}`);
 }
 
 window.onYouTubeIframeAPIReady = function() { initYouTubePlayer(); };
@@ -189,7 +282,7 @@ function loadWishesFromFirebase() {
 }
 
 function playSong(track) {
-  if (!track || !track.url) return;
+  if (isTimeUp || !track || !track.url) return;
   currentTrack = track;
 
   const ytId = getYouTubeVideoId(track.url);
@@ -202,18 +295,26 @@ function playSong(track) {
     if (bgMusicPlayer) bgMusicPlayer.pause();
 
     const tryPlayYT = (retryCount = 0) => {
+      if (isTimeUp || currentTrack !== track) return;
       if (isYTReady && ytPlayer && typeof ytPlayer.loadVideoById === 'function') {
         ytPlayer.loadVideoById(ytId);
         ytPlayer.setVolume(currentVolume * 100);
         ytPlayer.playVideo();
         isMusicPlaying = true;
         if (playPauseBtn) playPauseBtn.textContent = "หยุด";
+        // ถ้าผ่านไป 4 วินาทีแล้วยังไม่เล่น ให้ขึ้นปุ่มเปิดเสียง
+        setTimeout(() => {
+          if (isTimeUp || !isMusicPlaying || currentTrack !== track) return;
+          const state = ytPlayer.getPlayerState();
+          if (state === -1 || state === 5) queueRetry("yt", () => { if (!isTimeUp) ytPlayer.playVideo(); });
+        }, 4000);
       } else if (retryCount < 10) {
         setTimeout(() => tryPlayYT(retryCount + 1), 300);
       } else {
         handleSongFailed(track);
       }
     };
+    if (isTimeUp) return;
     tryPlayYT();
   } else {
     if (ytPlayer && isYTReady && typeof ytPlayer.pauseVideo === 'function') {
@@ -221,6 +322,8 @@ function playSong(track) {
     }
 
     if (bgMusicPlayer) {
+      bgMusicPlayer.dataset.priming = "";
+      bgMusicPlayer.muted = false;
       bgMusicPlayer.src = formatAudioUrl(track.url);
       bgMusicPlayer.volume = currentVolume;
       bgMusicPlayer.play().then(() => {
@@ -228,7 +331,8 @@ function playSong(track) {
         if (playPauseBtn) playPauseBtn.textContent = "หยุด";
       }).catch(err => {
         console.warn("ไม่สามารถเล่นไฟล์เสียงได้:", err);
-        handleSongFailed(track);
+        if (err.name === "NotAllowedError") queueRetry("bg", () => playSong(track));
+        else if (err.name !== "AbortError") handleSongFailed(track);
       });
     }
   }
@@ -237,7 +341,22 @@ function playSong(track) {
   renderPlaylistUI();
 }
 
+function stopAllMusic() {
+  isTimeUp = true;
+  isMusicPlaying = false;
+  clearInterval(progressInterval);
+
+  if (bgMusicPlayer) {
+    bgMusicPlayer.pause();
+  }
+  if (ytPlayer && isYTReady && typeof ytPlayer.stopVideo === 'function') {
+    ytPlayer.stopVideo();
+  }
+  if (playPauseBtn) playPauseBtn.textContent = "เล่น";
+}
+
 function togglePlayPause() {
+  if (isTimeUp) return;
   if (!currentTrack && playlist.length > 0) {
     playSong(playlist[0]);
     return;
@@ -370,6 +489,10 @@ document.getElementById('btn-prev')?.addEventListener('click', () => playPreviou
 if (playPauseBtn) playPauseBtn.addEventListener('click', togglePlayPause);
 if (bgMusicPlayer) bgMusicPlayer.addEventListener('ended', handleSongEnded);
 
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+}
+
 function renderPlaylistUI() {
   const container = document.getElementById('playlist-items');
   if (!container) return;
@@ -391,8 +514,8 @@ function renderPlaylistUI() {
 
     li.innerHTML = `
       <div class="song-info-text" style="cursor:pointer;">
-        <strong>${index + 1}. ${track.title} ${statusBadge}</strong>
-        <small style="display:block; color:#aaa;">โดย: ${track.sender}</small>
+        <strong>${index + 1}. ${escapeHtml(track.title)} ${statusBadge}</strong>
+        <small style="display:block; color:#aaa;">โดย: ${escapeHtml(track.sender)}</small>
       </div>
       <div class="song-actions">
         <button class="btn-delete" data-id="${track.id}">ลบ</button>
@@ -509,7 +632,19 @@ function scheduleNextCard(cardElement, durationSec) {
 // =========================================================
 // 3. เริ่มต้นระบบทั้งหมด
 // =========================================================
+let started = false;
+let countdownTimer = null;
+let alertDelay = null;
+
 function startEverything() {
+  if (started) return;
+  started = true;
+  unlockAllAudio();
+
+  // โหมดทดสอบ: เปิด index.html?test=70 เพื่อนับถอยหลัง 70 วินาที
+  const test = Number(new URLSearchParams(location.search).get("test"));
+  if (test > 0) endTime = Date.now() + test * 1000;
+
   if (startOverlay) {
     startOverlay.style.opacity = "0";
     setTimeout(() => {
@@ -518,20 +653,9 @@ function startEverything() {
     }, 800);
   }
 
-  const soundEffects = [s10m, s5m, s1m, s10s].filter(Boolean);
-  soundEffects.forEach(audio => {
-    audio.volume = 1.0;
-    const playPromise = audio.play();
-    if (playPromise !== undefined) {
-      playPromise.then(() => {
-        audio.pause();
-        audio.currentTime = 0;
-      }).catch(e => console.log("Unlock sound notice:", e));
-    }
-  });
-
-  setInterval(countdown, 1000);
+  countdownTimer = setInterval(countdown, 250);
   countdown();
+  if (isTimeUp) return;
 
   loadWishesFromFirebase();
   displaySequentialContribution();
@@ -547,33 +671,33 @@ function playRepeatSound(audioElement) {
   if (!audioElement) return;
   let playCount = 0;
   const startPlaying = () => {
-    audioElement.volume = 1.0;
-    audioElement.play().then(() => { playCount++; }).catch(e => console.log("Sound error:", e));
+    if (isFinale) return;
+    safePlay(audioElement).then(ok => { if (ok) playCount++; });
   };
 
   audioElement.onended = function() {
-    if (playCount < 3) setTimeout(startPlaying, 1000);
+    if (playCount < 3) alertDelay = setTimeout(startPlaying, 1000);
     else audioElement.onended = null;
   };
-  setTimeout(startPlaying, 500);
+  alertDelay = setTimeout(startPlaying, 500);
 }
 
 function countdown() {
-  let todayDate = new Date();
-  let remainingTime = endTime - todayDate.getTime();
-  let totalSecondsLeft = Math.floor(remainingTime / 1000);
-
-  if (totalSecondsLeft <= 600 && !alert10) { playRepeatSound(s10m); alert10 = true; }
-  if (totalSecondsLeft <= 300 && !alert5) { playRepeatSound(s5m); alert5 = true; }
-  if (totalSecondsLeft <= 60 && !alert1) { playRepeatSound(s1m); alert1 = true; }
-  if (totalSecondsLeft <= 10 && totalSecondsLeft > 0 && !isSoundPlaying) {
-    if (s10s) { s10s.volume = 1.0; s10s.play(); }
-    isSoundPlaying = true;
-  }
+  let remainingTime = endTime - Date.now();
+  let totalSecondsLeft = Math.ceil(remainingTime / 1000);
 
   if (remainingTime <= 0) {
-    window.location.href = "test.html";
-  } else {
+    startFinale();
+    return;
+  }
+
+  // เล่นเสียงแค่ตอนเหลือ 1 นาที และ 10 วินาที
+  if (totalSecondsLeft <= 60 && !alert1) { stopAllMusic(); playRepeatSound(s1m); alert1 = true; }
+  if (totalSecondsLeft <= 12 && !isSoundPlaying) {
+    safePlay(s10s);
+    isSoundPlaying = true;
+  }
+  {
     let daysLeft = Math.floor(remainingTime / (24 * 60 * 60 * 1000));
     let hrsLeft = Math.floor((remainingTime % (24 * 60 * 60 * 1000)) / (60 * 60 * 1000));
     let minsLeft = Math.floor((remainingTime % (60 * 60 * 1000)) / (60 * 1000));
@@ -656,6 +780,7 @@ function initFireworks() {
   }
 
   function loop() {
+    if (isFinale) return;
     requestAnimFrame(loop);
     hue = random(0, 360);
     ctx.globalCompositeOperation = "destination-out";
@@ -676,4 +801,421 @@ function initFireworks() {
   });
 
   loop();
+}
+// =========================================================
+// 5. ฉากปีใหม่ 2026 -> 2027
+// =========================================================
+let isFinale = false;
+
+function playTripleShot() {
+  const ac = getAudioCtx();
+  if (!ac) return;
+  const now = ac.currentTime;
+  
+  // 3 Laser shots in rapid succession
+  for(let i = 0; i < 3; i++) {
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(700 - i*80, now + i*0.05);
+    osc.frequency.exponentialRampToValueAtTime(120, now + 0.35 + i*0.05);
+    gain.gain.setValueAtTime(0.18, now + i*0.05);
+    gain.gain.linearRampToValueAtTime(0.001, now + 0.35 + i*0.05);
+    osc.connect(gain);
+    gain.connect(ac.destination);
+    osc.start(now + i*0.05);
+    osc.stop(now + 0.35 + i*0.05);
+  }
+}
+function playCannonExplosion() {
+  const ac = getAudioCtx();
+  if (!ac) return;
+  const now = ac.currentTime;
+
+  // Massive Heavy Sub Bass Impact
+  const osc = ac.createOscillator();
+  const gain = ac.createGain();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(240, now);
+  osc.frequency.exponentialRampToValueAtTime(20, now + 1.8);
+  gain.gain.setValueAtTime(0.8, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 1.8);
+  osc.connect(gain);
+  gain.connect(ac.destination);
+  osc.start(now);
+  osc.stop(now + 1.8);
+
+  // Treble Chime
+  const chime = ac.createOscillator();
+  const chimeGain = ac.createGain();
+  chime.type = 'sine';
+  chime.frequency.setValueAtTime(600, now);
+  chime.frequency.exponentialRampToValueAtTime(1400, now + 0.8);
+  chimeGain.gain.setValueAtTime(0.25, now);
+  chimeGain.gain.exponentialRampToValueAtTime(0.001, now + 0.8);
+  chime.connect(chimeGain);
+  chimeGain.connect(ac.destination);
+  chime.start(now);
+  chime.stop(now + 0.8);
+}
+
+// --- CANVAS & STATE ---
+const canvas = document.getElementById('finale');
+const ctx = canvas.getContext('2d');
+let width = 0;
+let height = 0;
+
+const FONT_FAMILY = "'Inter', system-ui, sans-serif";
+let finalMusicStarted = false;
+let animFrameId = null;
+let stars = [];
+let particles = [];
+let cannonballs = [];
+let progress = 0;
+let lastTime = performance.now();
+let hasShotSound = false;
+let hasExplodedSound = false;
+
+// --- WHITE STARFIELD ---
+function createWhiteStarfield() {
+  stars = [];
+  const numStars = Math.floor((width * height) / 1400);
+  for (let i = 0; i < numStars; i++) {
+    stars.push({
+      x: Math.random() * width,
+      y: Math.random() * height,
+      z: Math.random() * 3 + 0.5,
+      radius: Math.random() * 1.4 + 0.3,
+      alpha: Math.random(),
+      twinkleSpeed: 0.008 + Math.random() * 0.025
+    });
+  }
+}
+
+function drawWhiteStarfield() {
+  const bgGlow = ctx.createRadialGradient(width/2, height/2, 10, width/2, height/2, Math.max(width, height)*0.85);
+  bgGlow.addColorStop(0, '#120324');
+  bgGlow.addColorStop(0.5, '#070112');
+  bgGlow.addColorStop(1, '#020005');
+  ctx.fillStyle = bgGlow;
+  ctx.fillRect(0, 0, width, height);
+
+  ctx.save();
+  for (let s of stars) {
+    s.alpha += s.twinkleSpeed;
+    if (s.alpha > 1 || s.alpha < 0.2) s.twinkleSpeed = -s.twinkleSpeed;
+
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.radius * s.z, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.globalAlpha = Math.max(0, Math.min(1, s.alpha));
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+// --- TEXT SAMPLING ---
+function sampleTextPoints(text, fontSize) {
+  const offCanvas = document.createElement('canvas');
+  const offCtx = offCanvas.getContext('2d');
+  offCanvas.width = width;
+  offCanvas.height = height;
+
+  offCtx.fillStyle = '#fff';
+  offCtx.font = `900 ${fontSize}px ${FONT_FAMILY}`;
+  offCtx.textAlign = 'center';
+  offCtx.textBaseline = 'middle';
+  offCtx.fillText(text, width / 2, height / 2 - 20);
+
+  const imageData = offCtx.getImageData(0, 0, width, height).data;
+  const points = [];
+  const step = Math.max(3, Math.floor(width / 400));
+
+  for (let y = 0; y < height; y += step) {
+    for (let x = 0; x < width; x += step) {
+      if (imageData[(y * width + x) * 4 + 3] > 128) {
+        points.push({ x, y });
+      }
+    }
+  }
+  return points;
+}
+
+let target2026 = [];
+let target2027 = [];
+
+function buildTextTargets() {
+  const mainFontSize = Math.min(width * 0.22, 190);
+  target2026 = sampleTextPoints('2026', mainFontSize);
+  target2027 = sampleTextPoints('2027', mainFontSize);
+}
+
+// --- DRAW HIGH-TECH CANNONS ---
+function drawCyberCannons() {
+  const cannonPositions = [
+    { x: width * 0.15, y: height + 10, angle: -Math.PI / 3.5 }, // Left Cannon
+    { x: width * 0.5,  y: height + 10, angle: -Math.PI / 2 },   // Center Cannon
+    { x: width * 0.85, y: height + 10, angle: -Math.PI / 1.4 }  // Right Cannon
+  ];
+
+  for (let pos of cannonPositions) {
+    ctx.save();
+    ctx.translate(pos.x, pos.y);
+
+    // Glow
+    ctx.shadowBlur = 20;
+    ctx.shadowColor = '#ff007f';
+
+    // Cannon Barrel
+    ctx.save();
+    ctx.rotate(pos.angle + Math.PI / 2);
+    const barrelGradient = ctx.createLinearGradient(-12, 0, 12, 0);
+    barrelGradient.addColorStop(0, '#a855f7');
+    barrelGradient.addColorStop(0.5, '#ffffff');
+    barrelGradient.addColorStop(1, '#ff007f');
+    ctx.fillStyle = barrelGradient;
+    ctx.fillRect(-12, -55, 24, 55);
+    
+    // Barrel Ring Accent
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(-14, -58, 28, 6);
+    ctx.restore();
+
+    // Cannon Dome Base
+    const baseGrad = ctx.createRadialGradient(0, 0, 5, 0, 0, 45);
+    baseGrad.addColorStop(0, '#ffffff');
+    baseGrad.addColorStop(0.5, '#a855f7');
+    baseGrad.addColorStop(1, '#1e0536');
+    ctx.fillStyle = baseGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 45, Math.PI, 0, false);
+    ctx.fill();
+
+    ctx.restore();
+  }
+}
+
+// --- INIT SPECTACLE ---
+function initSpectacle(keepProgress = false) {
+  if (animFrameId) cancelAnimationFrame(animFrameId);
+
+  if (!keepProgress) {
+    progress = 0;
+    hasShotSound = false;
+    hasExplodedSound = false;
+    finalMusicStarted = false;
+  }
+  particles = [];
+  cannonballs = [];
+
+  const targetX = width / 2;
+  const targetY = height / 2 - 20;
+
+  // 3 Cannonballs from Left, Center, Right
+  const origins = [
+    { x: width * 0.15, y: height - 30 },
+    { x: width * 0.5,  y: height - 30 },
+    { x: width * 0.85, y: height - 30 }
+  ];
+
+  for (let orig of origins) {
+    cannonballs.push({
+      x: orig.x,
+      y: orig.y,
+      startX: orig.x,
+      startY: orig.y,
+      targetX: targetX + (orig.x - width/2)*0.2, // Slightly spread targets
+      targetY: targetY,
+      radius: 7,
+      trail: []
+    });
+  }
+
+  const count = Math.max(target2026.length, target2027.length, 1200);
+  for (let i = 0; i < count; i++) {
+    const p26 = target2026[i % target2026.length] || { x: width/2, y: height/2 };
+    const p27 = target2027[i % target2027.length] || { x: width/2, y: height/2 };
+
+    const angle = Math.random() * Math.PI * 2;
+    const speed = Math.random() * 26 + 12; // Explosive Velocity
+
+    particles.push({
+      x: progress >= 1.4 ? p27.x : p26.x,
+      y: progress >= 1.4 ? p27.y : p26.y,
+      originX: p26.x,
+      originY: p26.y,
+      targetX: p27.x,
+      targetY: p27.y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      size: Math.random() * 2.5 + 1.2,
+      color: Math.random() > 0.35 ? '#ffffff' : (Math.random() > 0.5 ? '#ff007f' : '#ff66cc')
+    });
+  }
+
+  lastTime = performance.now();
+  loop();
+}
+
+// --- MAIN RENDER LOOP ---
+function loop() {
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  lastTime = now;
+
+  // Fast travel progress (~0.35s to hit target)
+  progress += dt * 0.45;
+
+  if (progress > 0.05 && !hasShotSound) {
+    playTripleShot();
+    hasShotSound = true;
+  }
+
+  // INSTANT IMPACT: Hits target at progress 0.28!
+  const IMPACT_THRESHOLD = 0.28;
+  const isExploded = progress >= IMPACT_THRESHOLD;
+
+  if (isExploded && !hasExplodedSound) {
+    playCannonExplosion();
+    hasExplodedSound = true;
+  }
+
+  if (progress >= 1.2 && !finalMusicStarted) {
+    finalMusicStarted = true;
+    playFinalThenAfter();
+  }
+
+  // Draw Starfield & Cannons
+  drawWhiteStarfield();
+  drawCyberCannons();
+
+  // --- CANNONBALLS FLIGHT ---
+  if (!isExploded) {
+    const flightRatio = Math.min(1, progress / IMPACT_THRESHOLD);
+
+    for (let ball of cannonballs) {
+      ball.x = ball.startX + (ball.targetX - ball.startX) * flightRatio;
+      ball.y = ball.startY + (ball.targetY - ball.startY) * flightRatio;
+
+      ball.trail.push({ x: ball.x, y: ball.y, alpha: 1 });
+
+      // Trail
+      ctx.save();
+      for (let t of ball.trail) {
+        t.alpha -= 0.12;
+        if (t.alpha <= 0) continue;
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, ball.radius * t.alpha, 0, Math.PI * 2);
+        ctx.fillStyle = '#ff007f';
+        ctx.globalAlpha = t.alpha;
+        ctx.shadowBlur = 15;
+        ctx.shadowColor = '#ff66cc';
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Ball Head
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowBlur = 25;
+      ctx.shadowColor = '#ffffff';
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // --- PARTICLES (2026 -> INSTANT BURST -> MORPH 2027) ---
+  ctx.save();
+  for (let i = 0; i < particles.length; i++) {
+    let p = particles[i];
+
+    if (!isExploded) {
+      // Pre-explosion: 2026 intact
+      p.x = p.originX;
+      p.y = p.originY;
+    } else {
+      // INSTANT BURST PHASE (High speed scatter immediately upon hit)
+      if (progress < 0.52) {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vx *= 0.86; // Friction deceleration
+        p.vy *= 0.86;
+      } else {
+        // RE-ASSEMBLY PHASE INTO 2027
+        p.x += (p.targetX - p.x) * 0.12;
+        p.y += (p.targetY - p.y) * 0.12;
+      }
+    }
+
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+    ctx.fillStyle = p.color;
+    ctx.shadowBlur = 14;
+    ctx.shadowColor = '#ff007f';
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // --- HAPPY NEW YEAR SUBTEXT ---
+  if (isExploded) {
+    const textAlpha = Math.min(1, (progress - IMPACT_THRESHOLD) * 3.5);
+    const scale = 1 + (1 - textAlpha) * 0.15;
+
+    ctx.save();
+    ctx.translate(width / 2, height / 2 - 20);
+    ctx.scale(scale, scale);
+    ctx.translate(-width / 2, -(height / 2 - 20));
+
+    const mainFontSize = Math.min(width * 0.22, 190);
+    const subFontSize = Math.min(width * 0.08, 62);
+
+    ctx.font = `900 ${subFontSize}px ${FONT_FAMILY}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowBlur = 25;
+    ctx.shadowColor = '#a855f7';
+    ctx.fillStyle = '#ff66cc';
+    ctx.globalAlpha = textAlpha;
+    ctx.fillText('HAPPY NEW YEAR', width / 2, height / 2 + mainFontSize * 0.65);
+
+    ctx.restore();
+  }
+
+  if (progress < 1.4) {
+    animFrameId = requestAnimationFrame(loop);
+  }
+}
+
+function startFinale() {
+  if (isFinale) return;
+  isFinale = true;
+
+  stopAllMusic();
+  clearInterval(countdownTimer);
+  clearTimeout(alertDelay);
+  clearTimeout(cardTimer);
+  clearTimeout(nextCardTimer);
+  [s1m, s10s].filter(Boolean).forEach(a => { a.onended = null; a.pause(); blocked.delete(a); });
+  blocked.delete("yt");
+  blocked.delete("bg");
+  if (unlockBtn) unlockBtn.hidden = blocked.size === 0;
+  document.querySelectorAll(".random-card").forEach(card => card.remove());
+  document.getElementById("bg-video")?.pause();
+
+  canvas.style.display = "block";
+  const render = keepProgress => {
+    width = canvas.width = window.innerWidth;
+    height = canvas.height = window.innerHeight;
+    createWhiteStarfield();
+    buildTextTargets();
+    initSpectacle(keepProgress);
+  };
+  const fontReady = document.fonts.load("900 100px Inter").catch(() => {});
+  const timeout = new Promise(done => setTimeout(done, 800));
+  Promise.race([fontReady, timeout]).then(() => {
+    render(false);
+    window.addEventListener("resize", () => render(true));
+  });
 }
