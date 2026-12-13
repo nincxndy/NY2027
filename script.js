@@ -57,17 +57,69 @@ const OVERLAP_SECONDS = 1; // เริ่มก่อน 1s
 let afterMusicStarted = false;
 let overlapTimer = null;
 
+// ---------------------------------------------------------
+// ตัวจับเวลาที่ไม่ถูกเบราว์เซอร์หน่วงตอนสลับแท็บ/ย่อหน้าต่าง
+// (setTimeout/setInterval ปกติจะช้าลงเป็น 1 วินาที หรือนานสุดถึง 1 นาทีเมื่อแท็บถูกซ่อน)
+// ---------------------------------------------------------
+const bgTimers = (() => {
+  let worker = null;
+  const cbs = new Map();
+  const natives = new Map();
+  let nextId = 1;
+  try {
+    const src = `
+      const t = new Map();
+      onmessage = (e) => {
+        const { cmd, id, ms } = e.data;
+        if (cmd === "timeout") t.set(id, setTimeout(() => { t.delete(id); postMessage(id); }, ms));
+        else if (cmd === "interval") t.set(id, setInterval(() => postMessage(id), ms));
+        else if (cmd === "clear") { clearTimeout(t.get(id)); clearInterval(t.get(id)); t.delete(id); }
+      };`;
+    worker = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+    worker.onmessage = (e) => {
+      const c = cbs.get(e.data);
+      if (!c) return;
+      if (c.once) cbs.delete(e.data);
+      c.fn();
+    };
+  } catch (err) {
+    worker = null; // ถ้า Worker ใช้ไม่ได้ ถอยกลับไปใช้ตัวจับเวลาปกติ
+  }
+  function start(cmd, fn, ms) {
+    const id = nextId++;
+    if (worker) {
+      cbs.set(id, { fn, once: cmd === "timeout" });
+      worker.postMessage({ cmd, id, ms });
+    } else {
+      natives.set(id, cmd === "timeout"
+        ? setTimeout(() => { natives.delete(id); fn(); }, ms)
+        : setInterval(fn, ms));
+    }
+    return id;
+  }
+  function clear(id) {
+    if (id == null) return;
+    if (worker) { cbs.delete(id); worker.postMessage({ cmd: "clear", id }); }
+    else { clearTimeout(natives.get(id)); clearInterval(natives.get(id)); natives.delete(id); }
+  }
+  return {
+    setTimeout: (fn, ms) => start("timeout", fn, ms),
+    setInterval: (fn, ms) => start("interval", fn, ms),
+    clear
+  };
+})();
+
 function playAfterMusic() {
   if (afterMusicStarted) return;
   afterMusicStarted = true;
-  clearInterval(overlapTimer);
+  bgTimers.clear(overlapTimer);
   safePlay(afterMusic, AFTER_MUSIC_VOLUME);
 }
 
 function playFinalThenAfter() {
   finalMusic.currentTime = 0;
   finalMusic.addEventListener("ended", playAfterMusic); // กันพลาด
-  overlapTimer = setInterval(() => {
+  overlapTimer = bgTimers.setInterval(() => {
     const left = finalMusic.duration - finalMusic.currentTime;
     if (!finalMusic.paused && left <= OVERLAP_SECONDS) playAfterMusic();
   }, 50);
@@ -231,6 +283,9 @@ if (window.YT && window.YT.Player) { initYouTubePlayer(); }
 function onYTPlayerStateChange(event) {
   if (event.data === YT.PlayerState.ENDED) {
     handleSongEnded();
+  } else if (event.data === YT.PlayerState.PAUSED && document.hidden && isMusicPlaying && !isTimeUp) {
+    // เบราว์เซอร์หยุดเพลงเองตอนสลับแท็บ (ผู้ใช้ไม่ได้กดหยุด) ให้เล่นต่อ
+    try { ytPlayer.playVideo(); } catch (e) {}
   }
 }
 
@@ -277,9 +332,22 @@ function loadWishesFromFirebase() {
   }
 }
 
+function updateMediaSession(track) {
+  if (!("mediaSession" in navigator) || !track) return;
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: track.title || "Countdown 2027",
+      artist: track.sender || "",
+      album: "Happy New Year 2027"
+    });
+    navigator.mediaSession.playbackState = "playing";
+  } catch (e) {}
+}
+
 function playSong(track) {
   if (isTimeUp || !track || !track.url) return;
   currentTrack = track;
+  updateMediaSession(track);
 
   const ytId = getYouTubeVideoId(track.url);
 
@@ -649,7 +717,7 @@ function startEverything() {
     }, 800);
   }
 
-  countdownTimer = setInterval(countdown, 250);
+  countdownTimer = bgTimers.setInterval(countdown, 250);
   countdown();
   if (isTimeUp) return;
 
@@ -672,10 +740,10 @@ function playRepeatSound(audioElement) {
   };
 
   audioElement.onended = function() {
-    if (playCount < 3) alertDelay = setTimeout(startPlaying, 1000);
+    if (playCount < 3) alertDelay = bgTimers.setTimeout(startPlaying, 1000);
     else audioElement.onended = null;
   };
-  alertDelay = setTimeout(startPlaying, 500);
+  alertDelay = bgTimers.setTimeout(startPlaying, 500);
 }
 
 function countdown() {
@@ -1189,8 +1257,8 @@ function startFinale() {
   isFinale = true;
 
   stopAllMusic();
-  clearInterval(countdownTimer);
-  clearTimeout(alertDelay);
+  bgTimers.clear(countdownTimer);
+  bgTimers.clear(alertDelay);
   clearTimeout(cardTimer);
   clearTimeout(nextCardTimer);
   [s1m, s10s].filter(Boolean).forEach(a => { a.onended = null; a.pause(); blocked.delete(a); });
@@ -1213,5 +1281,69 @@ function startFinale() {
   Promise.race([fontReady, timeout]).then(() => {
     render(false);
     window.addEventListener("resize", () => render(true));
+
+    // ถ้าแท็บถูกซ่อน requestAnimationFrame จะหยุดทำงาน เสียงฉากจบจึงไม่ดัง
+    // ตัวสำรองนี้จะยิงเสียงตามเวลาเดิม (ถ้าอนิเมชันเล่นปกติ ธงจะเป็น true แล้ว จึงไม่ซ้ำ)
+    bgTimers.setTimeout(() => { if (!hasShotSound) { hasShotSound = true; playTripleShot(); } }, 120);
+    bgTimers.setTimeout(() => { if (!hasExplodedSound) { hasExplodedSound = true; playCannonExplosion(); } }, 650);
+    bgTimers.setTimeout(() => { if (!finalMusicStarted) { finalMusicStarted = true; playFinalThenAfter(); } }, 2700);
+  });
+}
+
+// =========================================================
+// 6. สลับหน้าจอ/แท็บแล้วเสียงต้องไม่หาย
+// =========================================================
+function resumeAudioAfterSwitch() {
+  getAudioCtx(); // ปลุก AudioContext ที่ถูกพักไว้
+  if (!started) return;
+
+  if (isFinale) {
+    if (finalMusicStarted && !afterMusicStarted && finalMusic.paused && !finalMusic.ended && finalMusic.currentTime > 0) {
+      safePlay(finalMusic, FINAL_MUSIC_VOLUME);
+    }
+    if (afterMusicStarted && afterMusic.paused && !afterMusic.ended) {
+      safePlay(afterMusic, AFTER_MUSIC_VOLUME);
+    }
+    return;
+  }
+
+  countdown(); // อัปเดตเวลาและเช็กเสียงเตือนทันที
+
+  if (isMusicPlaying && !isTimeUp && currentTrack) {
+    if (getYouTubeVideoId(currentTrack.url)) {
+      if (isYTReady && ytPlayer && typeof ytPlayer.getPlayerState === "function") {
+        const st = ytPlayer.getPlayerState();
+        if (st === 2 || st === 5 || st === -1) ytPlayer.playVideo();
+      }
+    } else if (bgMusicPlayer && bgMusicPlayer.paused && !bgMusicPlayer.ended) {
+      bgMusicPlayer.play().catch(() => queueRetry("bg", () => playSong(currentTrack)));
+    }
+  }
+}
+
+document.addEventListener("visibilitychange", () => { if (!document.hidden) resumeAudioAfterSwitch(); });
+window.addEventListener("pageshow", resumeAudioAfterSwitch);
+window.addEventListener("focus", resumeAudioAfterSwitch);
+
+// เบราว์เซอร์หยุดไฟล์เสียงเองตอนแท็บถูกซ่อน (ไม่ใช่ผู้ใช้กดหยุด) -> เล่นต่อ
+if (bgMusicPlayer) {
+  bgMusicPlayer.addEventListener("pause", () => {
+    if (document.hidden && isMusicPlaying && !isTimeUp && !bgMusicPlayer.ended &&
+        currentTrack && !getYouTubeVideoId(currentTrack.url)) {
+      bgMusicPlayer.play().catch(() => {});
+    }
+  });
+}
+
+// ปุ่มควบคุมเพลงจากแจ้งเตือน/หน้าจอล็อกบนมือถือ
+if ("mediaSession" in navigator) {
+  const handlers = {
+    play: () => { if (!isMusicPlaying) togglePlayPause(); },
+    pause: () => { if (isMusicPlaying) togglePlayPause(); },
+    nexttrack: () => playNextTrack(),
+    previoustrack: () => playPreviousTrack()
+  };
+  Object.entries(handlers).forEach(([action, fn]) => {
+    try { navigator.mediaSession.setActionHandler(action, fn); } catch (e) {}
   });
 }
