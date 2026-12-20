@@ -1,5 +1,6 @@
 import { db } from './firebase-config.js';
 import { collection, onSnapshot, query, orderBy, doc, deleteDoc } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+import { COUNTDOWN_WORDS, FINAL_SYNC, AFTER_SYNC } from './sync-data.js';
 
 let isSoundPlaying = false;
 let isTimeUp = false; // เป็น true เมื่อถึงเวลา เพื่อหยุดเพลงและไม่ให้เริ่มใหม่
@@ -9,8 +10,16 @@ let minBox = document.getElementById("min-box");
 let secBox = document.getElementById("sec-box");
 
 // เวลาเป้าหมาย (เดือนเริ่มที่ 0 = มกราคม) ปีใหม่จริงใช้ new Date(2027, 0, 1, 0, 0, 0)
-let endDate = new Date(2027, 0, 1, 0, 0, 0);
+let endDate = new Date(2027, 0,0, 0, 0, 0);
 let endTime = endDate.getTime();
+
+// ปีของฉากจบ (2026 -> 2027) เมื่อเล่นจบทั้งหมดจะขยับไปปีถัดไปอัตโนมัติ (-> 2027 -> 2028) แล้วกลับหน้านับถอยหลัง
+let yearFrom = 2026;
+let yearTo = 2027;
+
+// ตัวช่วยจากระบบพลุพื้นหลัง (ถูกกำหนดค่าใน initFireworks)
+let fwBurst = null;
+let fwRestart = null;
 
 // เสียงแจ้งเตือน: เหลือ 1 นาที และ 10 วินาที เท่านั้น
 let s1m = document.getElementById("sound-1min");
@@ -45,17 +54,20 @@ const seekBar = document.getElementById('seek-bar');
 const currentTimeEl = document.getElementById('current-time');
 const totalDurationEl = document.getElementById('total-duration');
 const volumeBar = document.getElementById('volume-bar'); // ปุ่มปรับความดัง
+const voiceAudio = document.getElementById("countdown_10s");   // เสียงพูดนับถอยหลัง 10 -> 1
+const voiceNumberEl = document.getElementById("voice-number"); // ตัวเลขใหญ่กลางจอที่ขยับตามเสียงพูด
 
 const finalMusic = document.getElementById("final-music");
 const unlockBtn = document.getElementById("sound-unlock");
 const FINAL_MUSIC_VOLUME = 0.75; // ความดังเพลงตอนจบ (0.0 - 1.0)
 
-const afterMusic = new Audio("ss.mp3");
+const afterMusic = new Audio("song/ss.mp3");
 afterMusic.preload = "auto";
 const AFTER_MUSIC_VOLUME = 0.75;
 const OVERLAP_SECONDS = 1; // เริ่มก่อน 1s
 let afterMusicStarted = false;
 let overlapTimer = null;
+afterMusic.addEventListener("ended", () => finishFinale()); // เพลงสุดท้ายจบ = จบทั้งหมด -> กลับหน้านับถอยหลัง
 
 // ---------------------------------------------------------
 // ตัวจับเวลาที่ไม่ถูกเบราว์เซอร์หน่วงตอนสลับแท็บ/ย่อหน้าต่าง
@@ -113,7 +125,9 @@ function playAfterMusic() {
   if (afterMusicStarted) return;
   afterMusicStarted = true;
   bgTimers.clear(overlapTimer);
-  safePlay(afterMusic, AFTER_MUSIC_VOLUME);
+  safePlay(afterMusic, AFTER_MUSIC_VOLUME).then(ok => {
+    if (!ok && afterMusic.error) bgTimers.setTimeout(finishFinale, 3000); // ไม่มีไฟล์ ss.mp3 ให้จบเลย
+  });
 }
 
 function playFinalThenAfter() {
@@ -168,7 +182,7 @@ function safePlay(audio, volume = 1.0) {
 function unlockAllAudio() {
   getAudioCtx();
   if (bgMusicPlayer && !bgMusicPlayer.getAttribute("src")) bgMusicPlayer.src = SILENT_WAV;
-  [s1m, s10s, finalMusic, afterMusic, bgMusicPlayer].filter(Boolean).forEach(audio => {
+  [s1m, s10s, voiceAudio, finalMusic, afterMusic, bgMusicPlayer].filter(Boolean).forEach(audio => {
     audio.dataset.priming = "1";
     audio.muted = true;
     audio.play().then(() => {
@@ -336,9 +350,9 @@ function updateMediaSession(track) {
   if (!("mediaSession" in navigator) || !track) return;
   try {
     navigator.mediaSession.metadata = new MediaMetadata({
-      title: track.title || "Countdown 2027",
+      title: track.title || `Countdown ${yearTo}`,
       artist: track.sender || "",
-      album: "Happy New Year 2027"
+      album: `Happy New Year ${yearTo}`
     });
     navigator.mediaSession.playbackState = "playing";
   } catch (e) {}
@@ -609,6 +623,7 @@ document.getElementById('btn-close-playlist')?.addEventListener('click', () => p
 // 2. การ์ดแสดงข้อความ/สื่อ
 // =========================================================
 function displaySequentialContribution() {
+  if (isFinale) return;
   let todayDate = new Date();
   let totalSecondsLeft = Math.floor((endTime - todayDate.getTime()) / 1000);
   if (totalSecondsLeft <= 300) return; 
@@ -704,6 +719,7 @@ function startEverything() {
   if (started) return;
   started = true;
   unlockAllAudio();
+  preloadVoiceBuffer();
 
   // โหมดทดสอบ: เปิด index.html?test=70 เพื่อนับถอยหลัง 70 วินาที
   const test = Number(new URLSearchParams(location.search).get("test"));
@@ -735,7 +751,7 @@ function playRepeatSound(audioElement) {
   if (!audioElement) return;
   let playCount = 0;
   const startPlaying = () => {
-    if (isFinale) return;
+    if (isFinale || voiceStarted) return; // เสียงพูดนับถอยหลังเริ่มแล้ว ไม่ต้องเล่นซ้ำ
     safePlay(audioElement).then(ok => { if (ok) playCount++; });
   };
 
@@ -744,6 +760,90 @@ function playRepeatSound(audioElement) {
     else audioElement.onended = null;
   };
   alertDelay = bgTimers.setTimeout(startPlaying, 500);
+}
+
+// =========================================================
+// เสียงพูดนับถอยหลัง 10 -> 1 + ตัวเลขใหญ่ที่เด้งตรงกับเสียงพูดทีละคำ
+// COUNTDOWN_WORDS[k] = เวลาในไฟล์ countdown_10s.wav ที่เสียงเริ่มพูดคำที่ k (k=0 คือ "10", k=9 คือ "1")
+// ไฟล์พูด "1" ที่วินาทีที่ 9.25 จึงต้องให้ตรงกับเวลาเหลือ 1 วินาที => เสียงเริ่มที่เหลือ 10.25 วินาที
+// =========================================================
+const VOICE_R0 = 11;
+let voiceStarted = false;
+let lastWordIdx = -1;
+let voiceRaf = null;
+let lastVoiceSeek = 0;
+
+// เล่นเสียงนับถอยหลังผ่าน Web Audio (ถอดรหัสไว้ล่วงหน้า) ไม่พึ่ง <audio> ที่อาจโดนบล็อก/กรอ/เริ่มช้า
+// ถ้าโหลดไม่ได้ (เช่นเปิดจากไฟล์ในเครื่อง) จะถอยกลับไปใช้ <audio> แบบเดิมโดยอัตโนมัติ
+let voiceBuffer = null;
+let voiceSrc = null;
+let voiceCtxStart = 0;
+async function preloadVoiceBuffer() {
+  try {
+    const ac = getAudioCtx();
+    if (!ac || !voiceAudio) return;
+    const res = await fetch(voiceAudio.currentSrc || voiceAudio.src);
+    voiceBuffer = await ac.decodeAudioData(await res.arrayBuffer());
+  } catch (e) {
+    console.warn("โหลดเสียงนับถอยหลังล่วงหน้าไม่ได้ ใช้ <audio> แทน", e);
+  }
+}
+
+function syncVoice(remainingSec) {
+  if (isFinale || !voiceAudio || remainingSec > VOICE_R0) return;
+  const want = VOICE_R0 - remainingSec; // ตำแหน่งที่เสียงควรอยู่ ณ ตอนนี้
+  if (!voiceStarted) {
+    voiceStarted = true;
+    document.body.classList.add("voice-mode");
+    const ac = audioCtx;
+    if (voiceBuffer && ac && ac.state === "running" && want < voiceBuffer.duration - 0.05) {
+      voiceSrc = ac.createBufferSource();
+      voiceSrc.buffer = voiceBuffer;
+      voiceSrc.connect(ac.destination);
+      voiceSrc.start(0, Math.max(0, want));
+      voiceCtxStart = ac.currentTime - want;
+    } else {
+      if (want > 0.3) { try { voiceAudio.currentTime = want; } catch (e) {} } // เริ่มจากต้นไฟล์ได้ ไม่ต้องกรอ
+      safePlay(voiceAudio, 1.0);
+    }
+    voiceRaf = requestAnimationFrame(voiceVisualLoop);
+  } else if (!voiceAudio.paused && !voiceAudio.ended && !voiceAudio.seeking && voiceAudio.readyState >= 3 &&
+             Math.abs(voiceAudio.currentTime - want) > 1.0 && Date.now() - lastVoiceSeek > 2000) {
+    // เพี้ยนจากนาฬิกาเกิน 1 วินาทีจริงๆ (แท็บค้าง) ค่อยกรอ และกรอได้ไม่ถี่ — กรอถี่ๆ ทำให้เสียงขาดหายตอนต้น
+    lastVoiceSeek = Date.now();
+    try { voiceAudio.currentTime = want; } catch (e) {}
+  }
+}
+
+function voiceVisualLoop() {
+  if (isFinale || !voiceStarted) return;
+  const clockT = VOICE_R0 - (endTime - Date.now()) / 1000;
+  const t = voiceSrc ? audioCtx.currentTime - voiceCtxStart
+          : (!voiceAudio.paused && voiceAudio.currentTime > 0) ? voiceAudio.currentTime : clockT;
+  let idx = -1;
+  for (let k = 0; k < COUNTDOWN_WORDS.length; k++) {
+    if (COUNTDOWN_WORDS[k] <= t) idx = k; else break;
+  }
+  if (idx !== lastWordIdx) {
+    lastWordIdx = idx;
+    if (idx >= 0) onVoiceWord(idx);
+  }
+  voiceRaf = requestAnimationFrame(voiceVisualLoop);
+}
+
+function onVoiceWord(idx) {
+  const n = 10 - idx;
+  if (n <= 0 || !voiceNumberEl) return;
+  voiceNumberEl.textContent = n;
+  voiceNumberEl.dataset.phase = n <= 3 ? "hot" : "warm";
+  voiceNumberEl.classList.remove("pop");
+  void voiceNumberEl.offsetWidth; // รีสตาร์ทอนิเมชัน
+  voiceNumberEl.classList.add("pop");
+  if (fwBurst && n <= 10) {
+    const w = window.innerWidth, h = window.innerHeight;
+    const shots = n <= 3 ? 3 : 1; // 3, 2, 1 ยิงพลุ 3 ลูกต่อคำ
+    for (let i = 0; i < shots; i++) fwBurst(w * (0.15 + Math.random() * 0.7), h * (0.12 + Math.random() * 0.38));
+  }
 }
 
 function countdown() {
@@ -757,10 +857,8 @@ function countdown() {
 
   // เล่นเสียงแค่ตอนเหลือ 1 นาที และ 10 วินาที
   if (totalSecondsLeft <= 60 && !alert1) { stopAllMusic(); playRepeatSound(s1m); alert1 = true; }
-  if (totalSecondsLeft <= 12 && !isSoundPlaying) {
-    safePlay(s10s);
-    isSoundPlaying = true;
-  }
+  // เสียงพูดนับถอยหลัง 10 -> 1 : เริ่มที่ 10.25 วินาทีสุดท้าย และคอยปรับให้ตรงกับนาฬิกาเสมอ
+  syncVoice(remainingTime / 1000);
   {
     let daysLeft = Math.floor(remainingTime / (24 * 60 * 60 * 1000));
     let hrsLeft = Math.floor((remainingTime % (24 * 60 * 60 * 1000)) / (60 * 60 * 1000));
@@ -771,6 +869,16 @@ function countdown() {
     if (hrBox) hrBox.textContent = addZeroes(hrsLeft);
     if (minBox) minBox.textContent = addZeroes(minsLeft);
     if (secBox) secBox.textContent = addZeroes(secsLeft);
+
+    // หน่วยที่หมดแล้ว (นับจากหน่วยใหญ่สุดที่เป็น 0 ต่อเนื่อง) ให้หายไป เหลือแต่หน่วยที่ยังมี
+    let stillLeading = true;
+    [[dayBox, daysLeft], [hrBox, hrsLeft], [minBox, minsLeft]].forEach(([el, val]) => {
+      const box = el && el.closest(".box");
+      if (!box) return;
+      const gone = stillLeading && val === 0;
+      if (!gone) stillLeading = false;
+      box.classList.toggle("unit-gone", gone);
+    });
   }
 }
 
@@ -864,12 +972,82 @@ function initFireworks() {
     canvas.width = cw; canvas.height = ch;
   });
 
+  fwBurst = (x, y) => createParticles(x, y);
+  fwRestart = () => { cw = window.innerWidth; ch = window.innerHeight; canvas.width = cw; canvas.height = ch; loop(); };
+
   loop();
 }
 // =========================================================
 // 5. ฉากปีใหม่ 2026 -> 2027
 // =========================================================
 let isFinale = false;
+let finaleDone = false;
+let finaleResizeHandler = null;
+
+// --- ภาพเคลื่อนไหวตามเสียงเพลงฉากจบ (ใช้ข้อมูลจาก sync-data.js ที่วิเคราะห์จากไฟล์เสียงจริง) ---
+let musicPulse = 0;   // 0-1 แรงกระแทกล่าสุดตามจังหวะ/พยางค์เด่น
+let musicEnv = 0;     // 0-1 ความดังขณะนี้
+let fxBursts = [];    // พลุที่ยิงตามจังหวะเพลง
+const syncIdx = { final: 0, after: 0 };
+
+function updateMusicReactive(dt) {
+  musicPulse = Math.max(0, musicPulse - dt * 3.2);
+  let data = null, key = "", t = 0;
+  if (!finalMusic.paused && !finalMusic.ended && finalMusic.currentTime > 0) { data = FINAL_SYNC; key = "final"; t = finalMusic.currentTime; }
+  else if (afterMusicStarted && !afterMusic.paused && !afterMusic.ended) { data = AFTER_SYNC; key = "after"; t = afterMusic.currentTime; }
+  if (!data) { musicEnv *= 0.9; return; }
+  musicEnv = (data.env[Math.min(data.env.length - 1, Math.floor(t * 20))] || 0) / 99;
+  const on = data.onsets;
+  let i = syncIdx[key];
+  if (i > 0 && on[i - 1] && on[i - 1][0] > t + 0.5) i = 0; // เสียงย้อนกลับ
+  while (i < on.length && on[i][0] <= t) {
+    if (t - on[i][0] < 0.18) spawnMusicBurst(on[i][1]); // ข้ามจังหวะที่เลยมานานแล้ว (กันพลุรัวตอนเฟรมค้าง)
+    i++;
+  }
+  syncIdx[key] = i;
+}
+
+function spawnMusicBurst(strength) {
+  musicPulse = Math.min(1, Math.max(musicPulse, 0.35 + strength * 0.07));
+  if (fxBursts.length > 700) return;
+  const big = strength >= 6;
+  const cx = width * (0.1 + Math.random() * 0.8);
+  const cy = height * (0.1 + Math.random() * 0.5);
+  const palette = ['#ffffff', '#ff007f', '#ff66cc', '#f3d163', '#a855f7'];
+  const col = palette[(Math.random() * palette.length) | 0];
+  const n = big ? 46 : 22;
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = (big ? 5 : 3) + Math.random() * (big ? 7 : 4);
+    fxBursts.push({
+      x: cx, y: cy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+      life: 1, decay: 0.012 + Math.random() * 0.014,
+      size: 1 + Math.random() * 1.8,
+      color: Math.random() < 0.7 ? col : '#ffffff'
+    });
+  }
+}
+
+function drawMusicBursts(dt) {
+  if (!fxBursts.length) return;
+  const k = dt * 60;
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = fxBursts.length - 1; i >= 0; i--) {
+    const p = fxBursts[i];
+    p.x += p.vx * k; p.y += p.vy * k;
+    p.vx *= Math.pow(0.95, k);
+    p.vy = p.vy * Math.pow(0.95, k) + 0.09 * k;
+    p.life -= p.decay * k;
+    if (p.life <= 0) { fxBursts.splice(i, 1); continue; }
+    ctx.globalAlpha = p.life;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
 
 function playTripleShot() {
   const ac = getAudioCtx();
@@ -1010,8 +1188,8 @@ let target2027 = [];
 
 function buildTextTargets() {
   const mainFontSize = Math.min(width * 0.22, 190);
-  target2026 = sampleTextPoints('2026', mainFontSize);
-  target2027 = sampleTextPoints('2027', mainFontSize);
+  target2026 = sampleTextPoints(String(yearFrom), mainFontSize);
+  target2027 = sampleTextPoints(String(yearTo), mainFontSize);
 }
 
 // --- DRAW HIGH-TECH CANNONS ---
@@ -1071,6 +1249,7 @@ function initSpectacle(keepProgress = false) {
   }
   particles = [];
   cannonballs = [];
+  fxBursts = [];
 
   const targetX = width / 2;
   const targetY = height / 2 - 20;
@@ -1113,7 +1292,9 @@ function initSpectacle(keepProgress = false) {
       vx: Math.cos(angle) * speed,
       vy: Math.sin(angle) * speed,
       size: Math.random() * 2.5 + 1.2,
-      color: Math.random() > 0.35 ? '#ffffff' : (Math.random() > 0.5 ? '#ff007f' : '#ff66cc')
+      color: (() => { const r = Math.random(); return r < 0.4 ? '#ffffff' : r < 0.65 ? '#f3d163' : r < 0.85 ? '#ff66cc' : '#ff007f'; })(),
+      delay: (p27.x / Math.max(1, width)) * 0.3, // ประกอบจากซ้ายไปขวา
+      phase: Math.random() * Math.PI * 2
     });
   }
 
@@ -1151,68 +1332,78 @@ function loop() {
 
   // Draw Starfield & Cannons
   drawWhiteStarfield();
-  drawCyberCannons();
+  if (progress >= 1.2) updateMusicReactive(dt);
+  drawMusicBursts(dt);
 
-  // --- CANNONBALLS FLIGHT ---
+  // --- CHARGE-UP: วงแสงหดเข้าหาตัวเลขปี -> ระเบิดพร้อมแฟลชและคลื่นกระแทก ---
+  const cx0 = width / 2, cy0 = height / 2 - 20;
+  const maxR = Math.hypot(width, height) / 2;
+  const charge = Math.min(1, progress / IMPACT_THRESHOLD);
   if (!isExploded) {
-    const flightRatio = Math.min(1, progress / IMPACT_THRESHOLD);
-
-    for (let ball of cannonballs) {
-      ball.x = ball.startX + (ball.targetX - ball.startX) * flightRatio;
-      ball.y = ball.startY + (ball.targetY - ball.startY) * flightRatio;
-
-      ball.trail.push({ x: ball.x, y: ball.y, alpha: 1 });
-
-      // Trail
-      ctx.save();
-      for (let t of ball.trail) {
-        t.alpha -= 0.12;
-        if (t.alpha <= 0) continue;
-        ctx.beginPath();
-        ctx.arc(t.x, t.y, ball.radius * t.alpha, 0, Math.PI * 2);
-        ctx.fillStyle = '#ff007f';
-        ctx.globalAlpha = t.alpha;
-        ctx.shadowBlur = 15;
-        ctx.shadowColor = '#ff66cc';
-        ctx.fill();
-      }
-      ctx.restore();
-
-      // Ball Head
-      ctx.save();
+    ctx.save();
+    ctx.lineWidth = 3;
+    for (let r = 0; r < 3; r++) {
+      const f = (charge * 1.6 + r / 3) % 1;
+      ctx.globalAlpha = Math.min(1, charge * 1.5) * f;
+      ctx.strokeStyle = r % 2 ? '#f3d163' : '#ff66cc';
+      ctx.shadowBlur = 20;
+      ctx.shadowColor = '#ff007f';
       ctx.beginPath();
-      ctx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2);
+      ctx.arc(cx0, cy0, maxR * (1 - f), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  } else {
+    const since = progress - IMPACT_THRESHOLD;
+    ctx.save();
+    for (let r = 0; r < 3; r++) {
+      const sr = since - r * 0.06;
+      const al = 1 - sr * 2.2;
+      if (sr <= 0 || al <= 0) continue;
+      ctx.globalAlpha = al;
+      ctx.lineWidth = 8 - r * 2;
+      ctx.strokeStyle = r === 0 ? '#ffffff' : (r === 1 ? '#f3d163' : '#ff66cc');
+      ctx.shadowBlur = 30;
+      ctx.shadowColor = ctx.strokeStyle;
+      ctx.beginPath();
+      ctx.arc(cx0, cy0, sr * maxR * 3.2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+    const flash = 1 - since * 6;
+    if (flash > 0) {
+      ctx.save();
+      ctx.globalAlpha = flash * 0.85;
       ctx.fillStyle = '#ffffff';
-      ctx.shadowBlur = 25;
-      ctx.shadowColor = '#ffffff';
-      ctx.fill();
+      ctx.fillRect(0, 0, width, height);
       ctx.restore();
     }
   }
 
-  // --- PARTICLES (2026 -> INSTANT BURST -> MORPH 2027) ---
+  // --- PARTICLES: ปีเก่าสั่น -> ระเบิดหมุนวน -> ไหลวนเข้าประกอบเป็นปีใหม่จากซ้ายไปขวา ---
   ctx.save();
+  const settled = progress >= 1.4;
+  const tNow = now / 1000;
   for (let i = 0; i < particles.length; i++) {
-    let p = particles[i];
+    const p = particles[i];
 
     if (!isExploded) {
-      // Pre-explosion: 2026 intact
-      p.x = p.originX;
-      p.y = p.originY;
-    } else {
-      // INSTANT BURST PHASE (High speed scatter immediately upon hit)
-      if (progress < 0.52) {
-        p.x += p.vx;
-        p.y += p.vy;
-        p.vx *= 0.86; // Friction deceleration
-        p.vy *= 0.86;
-      } else {
-        // RE-ASSEMBLY PHASE INTO 2027
-        p.x += (p.targetX - p.x) * 0.12;
-        p.y += (p.targetY - p.y) * 0.12;
-      }
+      const jit = charge * 6; // สั่นแรงขึ้นก่อนระเบิด
+      p.x = p.originX + (Math.random() - 0.5) * jit;
+      p.y = p.originY + (Math.random() - 0.5) * jit;
+    } else if (progress < 0.52) {
+      const dx = p.x - cx0, dy = p.y - cy0; // กระจายออกพร้อมหมุนวน
+      p.x += p.vx - dy * 0.035;
+      p.y += p.vy + dx * 0.035;
+      p.vx *= 0.86;
+      p.vy *= 0.86;
+    } else if (progress >= 0.52 + p.delay) {
+      const dx = p.targetX - p.x, dy = p.targetY - p.y; // ไหลวนเข้าหาตำแหน่งเป้าหมาย
+      p.x += dx * 0.12 - dy * 0.05;
+      p.y += dy * 0.12 + dx * 0.05;
     }
 
+    ctx.globalAlpha = 1;
     ctx.beginPath();
     ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
     ctx.fillStyle = p.color;
@@ -1222,39 +1413,47 @@ function loop() {
   }
   ctx.restore();
 
-  // --- HAPPY NEW YEAR SUBTEXT ---
-  if (isExploded) {
-    const textAlpha = Math.min(1, (progress - IMPACT_THRESHOLD) * 3.5);
-    const scale = 1 + (1 - textAlpha) * 0.15;
-
-    ctx.save();
-    ctx.translate(width / 2, height / 2 - 20);
-    ctx.scale(scale, scale);
-    ctx.translate(-width / 2, -(height / 2 - 20));
-
+  // --- HAPPY NEW YEAR: ตัวอักษรเด้งขึ้นมาทีละตัว ---
+  const SUB_START = 0.95;
+  if (progress > SUB_START) {
+    const text = 'HAPPY NEW YEAR';
     const mainFontSize = Math.min(width * 0.22, 190);
     const subFontSize = Math.min(width * 0.08, 62);
 
+    ctx.save();
     ctx.font = `900 ${subFontSize}px ${FONT_FAMILY}`;
-    ctx.textAlign = 'center';
+    ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.shadowBlur = 25;
     ctx.shadowColor = '#a855f7';
-    ctx.fillStyle = '#ff66cc';
-    ctx.globalAlpha = textAlpha;
-    ctx.fillText('HAPPY NEW YEAR', width / 2, height / 2 + mainFontSize * 0.65);
-
+    const widths = [...text].map(c => ctx.measureText(c).width);
+    let x = width / 2 - widths.reduce((a, b) => a + b, 0) / 2;
+    const baseY = height / 2 + mainFontSize * 0.65;
+    for (let i = 0; i < text.length; i++) {
+      const a = Math.min(1, Math.max(0, (progress - SUB_START - i * 0.025) * 6));
+      if (a > 0) {
+        const ease = 1 - Math.pow(1 - a, 3);
+        ctx.globalAlpha = ease;
+        ctx.fillStyle = i % 2 ? '#ff66cc' : '#f3d163';
+        ctx.fillText(text[i], x, baseY + (1 - ease) * 50);
+      }
+      x += widths[i];
+    }
     ctx.restore();
   }
 
-  if (progress < 1.4) {
-    animFrameId = requestAnimationFrame(loop);
+  if (!finaleDone) {
+    animFrameId = requestAnimationFrame(loop); // วนต่อไปตลอดที่เพลงยังเล่น เพื่อให้ขยับตามเสียง
   }
 }
 
 function startFinale() {
   if (isFinale) return;
   isFinale = true;
+  finaleDone = false;
+  cancelAnimationFrame(voiceRaf);
+  document.body.classList.remove("voice-mode");
+  voiceNumberEl?.classList.remove("pop");
 
   stopAllMusic();
   bgTimers.clear(countdownTimer);
@@ -1280,7 +1479,8 @@ function startFinale() {
   const timeout = new Promise(done => setTimeout(done, 800));
   Promise.race([fontReady, timeout]).then(() => {
     render(false);
-    window.addEventListener("resize", () => render(true));
+    finaleResizeHandler = () => render(true);
+    window.addEventListener("resize", finaleResizeHandler);
 
     // ถ้าแท็บถูกซ่อน requestAnimationFrame จะหยุดทำงาน เสียงฉากจบจึงไม่ดัง
     // ตัวสำรองนี้จะยิงเสียงตามเวลาเดิม (ถ้าอนิเมชันเล่นปกติ ธงจะเป็น true แล้ว จึงไม่ซ้ำ)
@@ -1288,6 +1488,58 @@ function startFinale() {
     bgTimers.setTimeout(() => { if (!hasExplodedSound) { hasExplodedSound = true; playCannonExplosion(); } }, 650);
     bgTimers.setTimeout(() => { if (!finalMusicStarted) { finalMusicStarted = true; playFinalThenAfter(); } }, 2700);
   });
+}
+
+// =========================================================
+// เล่นจบทั้งหมด -> ค่อยๆ ซีดหาย -> กลับหน้านับถอยหลัง ตั้งเป้าหมายเป็นปีถัดไป (2028)
+// =========================================================
+function finishFinale() {
+  if (!isFinale || finaleDone) return;
+  finaleDone = true; // หยุดวาดฉากจบ
+  canvas.style.transition = "opacity 1.5s ease";
+  canvas.style.opacity = "0";
+  bgTimers.setTimeout(resetToNextYear, 1600);
+}
+
+function resetToNextYear() {
+  if (!isFinale) return;
+  bgTimers.clear(overlapTimer);
+  cancelAnimationFrame(animFrameId);
+  if (finaleResizeHandler) { window.removeEventListener("resize", finaleResizeHandler); finaleResizeHandler = null; }
+  [finalMusic, afterMusic, voiceAudio].forEach(a => { try { a.pause(); a.currentTime = 0; } catch (e) {} });
+  canvas.style.display = "none";
+  canvas.style.opacity = "";
+  canvas.style.transition = "";
+  fxBursts = []; musicPulse = 0; musicEnv = 0; syncIdx.final = 0; syncIdx.after = 0;
+
+  // ปีถัดไป: 2026->2027 จบแล้ว => นับถอยหลังไป 1 ม.ค. 2028
+  yearFrom = yearTo;
+  yearTo += 1;
+  endTime = new Date(yearTo, 0, 1, 0, 0, 0).getTime();
+
+  isFinale = false; finaleDone = false; isTimeUp = false;
+  afterMusicStarted = false; finalMusicStarted = false;
+  alert1 = false; isSoundPlaying = false;
+  voiceStarted = false; lastWordIdx = -1;
+  try { voiceSrc && voiceSrc.stop(); } catch (e) {}
+  voiceSrc = null;
+  [s1m, s10s].filter(Boolean).forEach(a => { a.onended = null; a.pause(); a.currentTime = 0; });
+  blocked.clear();
+  if (unlockBtn) unlockBtn.hidden = true;
+
+  const heading = document.getElementById("year-heading");
+  if (heading) heading.textContent = `${yearTo} is coming in . . .`;
+  document.title = `HAPPY NEW YEAR ${yearTo}`;
+
+  document.getElementById("bg-video")?.play().catch(() => {});
+  countdownTimer = bgTimers.setInterval(countdown, 250);
+  countdown();
+  if (fwRestart) fwRestart();
+
+  // เปิดคิวเพลงและการ์ดคำอวยพรต่อ
+  currentTrack = null; isMusicPlaying = false; currentTrackIndex = 0;
+  if (playlist.length > 0) playSong(playlist[0]); else renderPlaylistUI();
+  displaySequentialContribution();
 }
 
 // =========================================================

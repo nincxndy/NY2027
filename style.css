@@ -471,3 +471,63 @@ a.author {
 }
 
 #sound-unlock[hidden] { display: none; }
+/* หน่วยเวลาที่หมดแล้วให้หายไป */
+.box.unit-gone { display: none; }
+
+/* =========================================================
+   ตัวเลขใหญ่ที่เด้งตรงกับเสียงพูดนับถอยหลัง 10 -> 1
+   ========================================================= */
+#voice-number {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  z-index: 60;
+  pointer-events: none;
+  font-family: 'Inter', 'Poppins', sans-serif;
+  font-weight: 900;
+  font-size: min(42vw, 62vh);
+  line-height: 1;
+  color: #ffe9a8;
+  opacity: 0;
+  text-shadow: 0 0 30px rgba(243, 209, 99, 0.9), 0 0 80px rgba(243, 209, 99, 0.6);
+}
+
+#voice-number[data-phase="hot"] {
+  color: #ff66cc;
+  text-shadow: 0 0 30px #ff007f, 0 0 90px #ff007f;
+}
+
+/* ตัวเลขพุ่งเข้ามาจากระยะไกลแบบ 3 มิติ + วงคลื่นกระแทกขยายออก */
+#voice-number.pop { animation: voiceSlam 0.9s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+
+#voice-number.pop::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 30vmin;
+  height: 30vmin;
+  margin: -15vmin 0 0 -15vmin;
+  border-radius: 50%;
+  border: 0.8vmin solid currentColor;
+  box-shadow: 0 0 40px currentColor, inset 0 0 40px currentColor;
+  opacity: 0;
+  animation: voiceRing 0.9s ease-out forwards;
+}
+
+@keyframes voiceSlam {
+  0%   { opacity: 0; transform: perspective(800px) translateZ(-600px) rotateX(40deg) scale(0.5); filter: blur(16px); }
+  18%  { opacity: 1; transform: perspective(800px) translateZ(70px) rotateX(0deg) scale(1.1); filter: blur(0); }
+  32%  { opacity: 1; transform: perspective(800px) translateZ(0) scale(1); }
+  70%  { opacity: 1; transform: scale(1); filter: blur(0); }
+  100% { opacity: 0; transform: scale(1.4); filter: blur(8px); }
+}
+
+@keyframes voiceRing {
+  0%   { opacity: 0.95; transform: scale(0.3); }
+  100% { opacity: 0;    transform: scale(4.5); }
+}
+
+/* ช่วง 10 วินาทีสุดท้าย: หรี่กล่องนับเวลาลง ให้ตัวเลขเสียงพูดเด่น */
+body.voice-mode #main-wrapper { opacity: 0.2 !important; }
