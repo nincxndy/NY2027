@@ -10,7 +10,7 @@ let minBox = document.getElementById("min-box");
 let secBox = document.getElementById("sec-box");
 
 // เวลาเป้าหมาย (เดือนเริ่มที่ 0 = มกราคม) ปีใหม่จริงใช้ new Date(2027, 0, 1, 0, 0, 0)
-let endDate = new Date(2027, 0,0, 0, 0, 0);
+let endDate = new Date(2027, 0, 0, 0, 0, 0);
 let endTime = endDate.getTime();
 
 // ปีของฉากจบ (2026 -> 2027) เมื่อเล่นจบทั้งหมดจะขยับไปปีถัดไปอัตโนมัติ (-> 2027 -> 2028) แล้วกลับหน้านับถอยหลัง
@@ -64,7 +64,7 @@ const FINAL_MUSIC_VOLUME = 0.75; // ความดังเพลงตอน�
 const afterMusic = new Audio("song/ss.mp3");
 afterMusic.preload = "auto";
 const AFTER_MUSIC_VOLUME = 0.75;
-const OVERLAP_SECONDS = 1; // เริ่มก่อน 1s
+const OVERLAP_SECONDS = 2.5; // เริ่ม ss.mp3 ก่อน final.mp3 จบ 1.5 วินาที
 let afterMusicStarted = false;
 let overlapTimer = null;
 afterMusic.addEventListener("ended", () => finishFinale()); // เพลงสุดท้ายจบ = จบทั้งหมด -> กลับหน้านับถอยหลัง
