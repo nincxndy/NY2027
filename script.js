@@ -67,7 +67,7 @@ const AFTER_MUSIC_VOLUME = 0.75;
 const OVERLAP_SECONDS = 2.5; // เริ่ม ss.mp3 ก่อน final.mp3 จบ 1.5 วินาที
 let afterMusicStarted = false;
 let overlapTimer = null;
-afterMusic.addEventListener("ended", () => finishFinale()); // เพลงสุดท้ายจบ = จบทั้งหมด -> กลับหน้านับถอยหลัง
+afterMusic.addEventListener("ended", () => endFinale()); // เพลงสุดท้ายจบ = จบทั้งหมด -> กลับหน้านับถอยหลัง
 
 // ---------------------------------------------------------
 // ตัวจับเวลาที่ไม่ถูกเบราว์เซอร์หน่วงตอนสลับแท็บ/ย่อหน้าต่าง
@@ -126,7 +126,7 @@ function playAfterMusic() {
   afterMusicStarted = true;
   bgTimers.clear(overlapTimer);
   safePlay(afterMusic, AFTER_MUSIC_VOLUME).then(ok => {
-    if (!ok && afterMusic.error) bgTimers.setTimeout(finishFinale, 3000); // ไม่มีไฟล์ ss.mp3 ให้จบเลย
+    if (!ok && afterMusic.error) bgTimers.setTimeout(endFinale, 3000); // ไม่มีไฟล์ ss.mp3 ให้จบเลย
   });
 }
 
@@ -978,473 +978,256 @@ function initFireworks() {
   loop();
 }
 // =========================================================
-// 5. ฉากปีใหม่ 2026 -> 2027
+// 5. ฉากปีใหม่: พลุตัวอักษร (จาก test.html) ตัวเลขปีค้างไว้จนเพลงจบ
 // =========================================================
 let isFinale = false;
 let finaleDone = false;
-let finaleResizeHandler = null;
-
-// --- ภาพเคลื่อนไหวตามเสียงเพลงฉากจบ (ใช้ข้อมูลจาก sync-data.js ที่วิเคราะห์จากไฟล์เสียงจริง) ---
-let musicPulse = 0;   // 0-1 แรงกระแทกล่าสุดตามจังหวะ/พยางค์เด่น
-let musicEnv = 0;     // 0-1 ความดังขณะนี้
-let fxBursts = [];    // พลุที่ยิงตามจังหวะเพลง
-const syncIdx = { final: 0, after: 0 };
-
-function updateMusicReactive(dt) {
-  musicPulse = Math.max(0, musicPulse - dt * 3.2);
-  let data = null, key = "", t = 0;
-  if (!finalMusic.paused && !finalMusic.ended && finalMusic.currentTime > 0) { data = FINAL_SYNC; key = "final"; t = finalMusic.currentTime; }
-  else if (afterMusicStarted && !afterMusic.paused && !afterMusic.ended) { data = AFTER_SYNC; key = "after"; t = afterMusic.currentTime; }
-  if (!data) { musicEnv *= 0.9; return; }
-  musicEnv = (data.env[Math.min(data.env.length - 1, Math.floor(t * 20))] || 0) / 99;
-  const on = data.onsets;
-  let i = syncIdx[key];
-  if (i > 0 && on[i - 1] && on[i - 1][0] > t + 0.5) i = 0; // เสียงย้อนกลับ
-  while (i < on.length && on[i][0] <= t) {
-    if (t - on[i][0] < 0.18) spawnMusicBurst(on[i][1]); // ข้ามจังหวะที่เลยมานานแล้ว (กันพลุรัวตอนเฟรมค้าง)
-    i++;
-  }
-  syncIdx[key] = i;
-}
-
-function spawnMusicBurst(strength) {
-  musicPulse = Math.min(1, Math.max(musicPulse, 0.35 + strength * 0.07));
-  if (fxBursts.length > 700) return;
-  const big = strength >= 6;
-  const cx = width * (0.1 + Math.random() * 0.8);
-  const cy = height * (0.1 + Math.random() * 0.5);
-  const palette = ['#ffffff', '#ff007f', '#ff66cc', '#f3d163', '#a855f7'];
-  const col = palette[(Math.random() * palette.length) | 0];
-  const n = big ? 46 : 22;
-  for (let i = 0; i < n; i++) {
-    const a = Math.random() * Math.PI * 2;
-    const sp = (big ? 5 : 3) + Math.random() * (big ? 7 : 4);
-    fxBursts.push({
-      x: cx, y: cy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
-      life: 1, decay: 0.012 + Math.random() * 0.014,
-      size: 1 + Math.random() * 1.8,
-      color: Math.random() < 0.7 ? col : '#ffffff'
-    });
-  }
-}
-
-function drawMusicBursts(dt) {
-  if (!fxBursts.length) return;
-  const k = dt * 60;
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  for (let i = fxBursts.length - 1; i >= 0; i--) {
-    const p = fxBursts[i];
-    p.x += p.vx * k; p.y += p.vy * k;
-    p.vx *= Math.pow(0.95, k);
-    p.vy = p.vy * Math.pow(0.95, k) + 0.09 * k;
-    p.life -= p.decay * k;
-    if (p.life <= 0) { fxBursts.splice(i, 1); continue; }
-    ctx.globalAlpha = p.life;
-    ctx.fillStyle = p.color;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
-function playTripleShot() {
-  const ac = getAudioCtx();
-  if (!ac) return;
-  const now = ac.currentTime;
-  
-  // 3 Laser shots in rapid succession
-  for(let i = 0; i < 3; i++) {
-    const osc = ac.createOscillator();
-    const gain = ac.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(700 - i*80, now + i*0.05);
-    osc.frequency.exponentialRampToValueAtTime(120, now + 0.35 + i*0.05);
-    gain.gain.setValueAtTime(0.18, now + i*0.05);
-    gain.gain.linearRampToValueAtTime(0.001, now + 0.35 + i*0.05);
-    osc.connect(gain);
-    gain.connect(ac.destination);
-    osc.start(now + i*0.05);
-    osc.stop(now + 0.35 + i*0.05);
-  }
-}
-function playCannonExplosion() {
-  const ac = getAudioCtx();
-  if (!ac) return;
-  const now = ac.currentTime;
-
-  // Massive Heavy Sub Bass Impact
-  const osc = ac.createOscillator();
-  const gain = ac.createGain();
-  osc.type = 'triangle';
-  osc.frequency.setValueAtTime(240, now);
-  osc.frequency.exponentialRampToValueAtTime(20, now + 1.8);
-  gain.gain.setValueAtTime(0.8, now);
-  gain.gain.exponentialRampToValueAtTime(0.001, now + 1.8);
-  osc.connect(gain);
-  gain.connect(ac.destination);
-  osc.start(now);
-  osc.stop(now + 1.8);
-
-  // Treble Chime
-  const chime = ac.createOscillator();
-  const chimeGain = ac.createGain();
-  chime.type = 'sine';
-  chime.frequency.setValueAtTime(600, now);
-  chime.frequency.exponentialRampToValueAtTime(1400, now + 0.8);
-  chimeGain.gain.setValueAtTime(0.25, now);
-  chimeGain.gain.exponentialRampToValueAtTime(0.001, now + 0.8);
-  chime.connect(chimeGain);
-  chimeGain.connect(ac.destination);
-  chime.start(now);
-  chime.stop(now + 0.8);
-}
-
-// --- CANVAS & STATE ---
-const canvas = document.getElementById('finale');
-const ctx = canvas.getContext('2d');
-let width = 0;
-let height = 0;
-
-const FONT_FAMILY = "'Inter', system-ui, sans-serif";
 let finalMusicStarted = false;
 let animFrameId = null;
-let stars = [];
-let particles = [];
-let cannonballs = [];
-let progress = 0;
-let lastTime = performance.now();
-let hasShotSound = false;
-let hasExplodedSound = false;
 
-// --- WHITE STARFIELD ---
-function createWhiteStarfield() {
-  stars = [];
-  const numStars = Math.floor((width * height) / 1400);
-  for (let i = 0; i < numStars; i++) {
-    stars.push({
-      x: Math.random() * width,
-      y: Math.random() * height,
-      z: Math.random() * 3 + 0.5,
-      radius: Math.random() * 1.4 + 0.3,
-      alpha: Math.random(),
-      twinkleSpeed: 0.008 + Math.random() * 0.025
-    });
+const W = 1280, H = 720, CW = 6, CH = 8, COLS = Math.ceil(W / CW), ROWS = 76;
+const HORIZON = ROWS * CH + 6;
+const MUSIC_START = 2.7; // วินาทีที่เริ่มเพลงฉากจบ
+const PALS = [
+  ["#78400e", "#cd7823", "#ffbc50", "#ffecbe"],   // ทอง
+  ["#6e0808", "#b91414", "#ff2d28", "#ff8c78"],   // แดง
+  ["#6e1e3c", "#c8466e", "#ff78a5", "#ffcddc"]    // ชมพู
+];
+// พลุเปิดฉาก: เวลา, x, y, รัศมี, สี (0 ทอง, 1 แดง, 2 ชมพู), รูปทรง
+const SHOW = [
+  [0.70,  640, 238, 246, 0, "ball"], [1.35,  360, 274, 162, 1, "ring"], [1.55,  938, 216, 144, 0, "ball"],
+  [2.10,  664, 151, 128, 2, "ball"], [2.45,  342, 180, 144, 0, "ball"], [2.60,  885, 302, 170, 0, "ball"],
+  [3.20,  640, 274, 280, 0, "ball"], [4.70,  202, 108,  72, 1, "ring"], [4.80, 1078, 108,  72, 1, "ring"],
+  [5.70,  202, 115,  76, 0, "ball"], [5.80, 1078, 115,  76, 0, "ball"], [6.20,  255, 324, 162, 0, "ring"],
+  [6.40, 1025, 324, 162, 0, "ring"], [7.20,  640, 317, 332, 1, "ring"], [8.20,  640, 317, 357, 0, "ball"],
+  [8.45,  220,  94,  76, 2, "ball"], [8.55, 1060,  94,  76, 2, "ball"]
+];
+
+const rand = (a, b) => a + Math.random() * (b - a);
+
+function makeBurst(t, x, y, r, col, shape) {
+  const n = Math.floor(60 + r * 0.45);
+  const sparks = Array.from({ length: n }, (_, i) => {
+    const a = i / n * Math.PI * 2 + rand(-0.04, 0.04);
+    const s = r * (shape === "ring" ? rand(0.9, 1.02) : rand(0.3, 1));
+    return [Math.cos(a) * s, Math.sin(a) * s];
+  });
+  return { t, x, y, r, col, sparks, boomed: false };
+}
+
+function makeCanvas(w, h) {
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  return c;
+}
+
+// ตัวอักษรข้อความ (ปีเปลี่ยนตาม yearTo)
+function buildWords(year) {
+  const mask = makeCanvas(W, HORIZON), m = mask.getContext("2d", { willReadFrequently: true });
+  m.fillStyle = "#fff";
+  m.textAlign = "center";
+  m.textBaseline = "alphabetic";
+  m.font = "bold 150px Arial, Helvetica, sans-serif";
+  for (const [text, cy, width, height] of [["HAPPY", 170, 500, 120], ["NEW YEAR", 310, 720, 120], [String(year), 472, 600, 156]]) {
+    const b = m.measureText(text);
+    const tw = b.actualBoundingBoxLeft + b.actualBoundingBoxRight;
+    const th = b.actualBoundingBoxAscent + b.actualBoundingBoxDescent;
+    m.save();
+    m.translate(W / 2 - width / 2, cy - height / 2);
+    m.scale(width / tw, height / th);
+    m.fillText(text, b.actualBoundingBoxLeft, b.actualBoundingBoxAscent);
+    m.restore();
+  }
+  const px = m.getImageData(0, 0, W, HORIZON).data, list = [];
+  for (let cy = 0; cy < ROWS; cy++)
+    for (let cx = 0; cx < COLS; cx++) {
+      let sum = 0;
+      for (let y = 0; y < CH; y++)
+        for (let x = 0; x < CW; x++) sum += px[((cy * CH + y) * W + cx * CW + x) * 4 + 3];
+      if (sum / (CW * CH) > 110) list.push([cx, cy, "@#%08"[Math.floor(Math.random() * 5)]]);
+    }
+  return list;
+}
+
+const cache = new Map();
+function glyph(ch, color) {
+  const key = ch + color;
+  if (!cache.has(key)) {
+    const c = makeCanvas(CW, CH), g = c.getContext("2d");
+    g.font = "bold 9px 'DejaVu Sans Mono', Menlo, Consolas, monospace";
+    g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillStyle = color;
+    g.fillText(ch, CW / 2, CH / 2);
+    cache.set(key, c);
+  }
+  return cache.get(key);
+}
+
+function strokeChar(vx, vy) {
+  const a = (Math.atan2(vy, vx) * 180 / Math.PI + 180) % 180;
+  return a < 22 || a > 158 ? "-" : a < 68 ? "\\" : a < 112 ? "|" : "/";
+}
+
+const canvas = document.getElementById("finale");
+canvas.width = W; canvas.height = H;
+canvas.style.objectFit = "contain";
+canvas.style.background = "#000";
+const ctx = canvas.getContext("2d");
+const sky = makeCanvas(W, H), skyCtx = sky.getContext("2d");
+const glow = makeCanvas(Math.round(W / 6), H / 6), glowCtx = glow.getContext("2d");
+
+let words = [];
+let bursts = [];
+let showStart = 0;
+let fallStart = null;       // เวลาที่ตัวอักษรเริ่มร่วง (null = ยังค้างอยู่)
+let lastBurstAt = 0;
+const syncIdx = { final: 0, after: 0 };
+
+const showTime = () => (performance.now() - showStart) / 1000;
+
+// พลุระหว่างเพลง: ยิงตามจังหวะเด่นจาก sync-data.js
+function spawnMusicBursts(t) {
+  if (t < 9 || fallStart !== null) return;
+  let beat = false;
+  for (const [key, audio, data] of [["final", finalMusic, FINAL_SYNC], ["after", afterMusic, AFTER_SYNC]]) {
+    if (audio.paused || audio.ended) continue;
+    const on = data.onsets;
+    let i = syncIdx[key];
+    while (i < on.length && on[i][0] <= audio.currentTime) {
+      if (audio.currentTime - on[i][0] < 0.2 && on[i][1] >= 7) beat = true;
+      i++;
+    }
+    syncIdx[key] = i;
+  }
+  const gap = t - lastBurstAt;
+  if ((beat && gap > 0.55) || gap > 1.6) { // ช่วงที่ไม่มีจังหวะเด่นก็ยังมีพลุต่อเนื่อง
+    lastBurstAt = t;
+    const side = Math.random() < 0.5;
+    bursts.push(makeBurst(t, side ? rand(100, 360) : rand(920, 1180), rand(90, 330), rand(75, 170),
+                          Math.floor(rand(0, 3)), Math.random() < 0.35 ? "ring" : "ball"));
   }
 }
 
-function drawWhiteStarfield() {
-  const bgGlow = ctx.createRadialGradient(width/2, height/2, 10, width/2, height/2, Math.max(width, height)*0.85);
-  bgGlow.addColorStop(0, '#120324');
-  bgGlow.addColorStop(0.5, '#070112');
-  bgGlow.addColorStop(1, '#020005');
-  ctx.fillStyle = bgGlow;
-  ctx.fillRect(0, 0, width, height);
-
-  ctx.save();
-  for (let s of stars) {
-    s.alpha += s.twinkleSpeed;
-    if (s.alpha > 1 || s.alpha < 0.2) s.twinkleSpeed = -s.twinkleSpeed;
-
-    ctx.beginPath();
-    ctx.arc(s.x, s.y, s.radius * s.z, 0, Math.PI * 2);
-    ctx.fillStyle = '#ffffff';
-    ctx.globalAlpha = Math.max(0, Math.min(1, s.alpha));
-    ctx.fill();
+function frameCells(t) {
+  const cells = new Map();
+  function put(cx, cy, ch, level, col) {
+    cx = Math.floor(cx); cy = Math.floor(cy);
+    if (cx < 0 || cx >= COLS || cy < 0 || cy >= ROWS || level <= 0.08) return;
+    const key = cy * COLS + cx, old = cells.get(key);
+    if (!old || level > old.level) cells.set(key, { cx, cy, ch, level: Math.min(level, 1), col });
   }
-  ctx.restore();
+
+  // จรวดพุ่งขึ้น
+  for (const [bt, x, y, , col] of SHOW) {
+    const u = (t - (bt - 0.7)) / 0.7;
+    if (u < 0 || u >= 1) continue;
+    for (let k = 0; k < 26; k++) {
+      const v = u - k * 0.012;
+      if (v < 0) break;
+      const py = HORIZON + (y - HORIZON) * (1 - (1 - v) ** 2);
+      put((x + Math.sin(v * 9 + bt) * 4) / CW, py / CH, k < 3 ? "@" : "|", 1 - k / 28, col);
+    }
+  }
+
+  // ประกายพลุและหาง
+  for (const b of bursts) {
+    const age = t - b.t;
+    if (age < 0 || age >= 1.9) continue;
+    const fade = (1 - age / 1.9) ** 0.7;
+    for (let k = 0; k < 14; k++) {
+      const a = age - k * 0.028;
+      if (a < 0) break;
+      const d = (1 - Math.exp(-3.2 * a)) / 1.15;
+      b.sparks.forEach(([vx, vy], i) => {
+        if (k > 3 && (i + k + Math.floor(t * 24)) % 7 === 0) return;
+        const ch = k === 0 ? "@" : k < 10 ? strokeChar(vx, vy) : ".";
+        put((b.x + vx * d) / CW, (b.y + vy * d + 38 * a * a) / CH, ch, fade * (1 - k / 16), b.col);
+      });
+    }
+  }
+
+  // ข้อความ: กระจายจากกลาง ค้างไว้จนเพลงจบ แล้วค่อยร่วงลง
+  if (t > 3.45) words.forEach(([cx, cy, ch], i) => {
+    if (fallStart === null) {
+      const u = Math.min(1, Math.max(0, (t - 3.45 - (i % 37) * 0.008) / 0.7));
+      const e = 1 - (1 - u) ** 3;
+      const shimmer = 0.86 + 0.14 * Math.sin(t * 7 + cx * 0.35 + cy * 0.2);
+      put(Math.round(COLS / 2 + (cx - COLS / 2) * e), Math.round(310 / CH + (cy - 310 / CH) * e),
+          ch, shimmer * Math.min(1, u * 2), 0);
+    } else {
+      const a = Math.max(0, t - fallStart - (i % 23) * 0.012);
+      put(cx, cy + (10 + (i * 13) % 31) * a * a, a > 0.15 ? "|" : ch, 1 - a / 1.25, 0);
+    }
+  });
+  return cells;
 }
 
-// --- TEXT SAMPLING ---
-function sampleTextPoints(text, fontSize) {
-  const offCanvas = document.createElement('canvas');
-  const offCtx = offCanvas.getContext('2d');
-  offCanvas.width = width;
-  offCanvas.height = height;
-
-  offCtx.fillStyle = '#fff';
-  offCtx.font = `900 ${fontSize}px ${FONT_FAMILY}`;
-  offCtx.textAlign = 'center';
-  offCtx.textBaseline = 'middle';
-  offCtx.fillText(text, width / 2, height / 2 - 20);
-
-  const imageData = offCtx.getImageData(0, 0, width, height).data;
-  const points = [];
-  const step = Math.max(3, Math.floor(width / 400));
-
-  for (let y = 0; y < height; y += step) {
-    for (let x = 0; x < width; x += step) {
-      if (imageData[(y * width + x) * 4 + 3] > 128) {
-        points.push({ x, y });
-      }
-    }
+function drawShow(t) {
+  const cells = frameCells(t);
+  const light = new Array(COLS).fill(0), tint = new Array(COLS).fill(0);
+  skyCtx.clearRect(0, 0, W, H);
+  for (const { cx, cy, ch, level, col } of cells.values()) {
+    skyCtx.globalAlpha = 0.45 + 0.55 * level;
+    skyCtx.drawImage(glyph(ch, PALS[col][Math.min(3, Math.floor(level * 4))]), cx * CW, cy * CH);
+    light[cx] += level; tint[cx] = col;
   }
-  return points;
+  // เงาสะท้อนน้ำ
+  for (let row = 0; row < 10; row++)
+    for (let cx = 8; cx < COLS - 8; cx++) {
+      const wave = Math.sin(cx * 0.55 + row * 2.3 + t * 4) + Math.sin(cx * 0.17 - row + t * 2);
+      if (wave < 0.1) continue;
+      const src = Math.min(COLS - 1, Math.max(0, Math.floor(cx + Math.sin(t * 3 + row * 1.7 + cx * 0.13) * 4)));
+      const power = Math.min(1, light[src] / 12);
+      skyCtx.globalAlpha = Math.min(1, (0.55 + 0.65 * power) * (1 - row / 18));
+      skyCtx.drawImage(glyph(wave > 1.1 ? "=" : wave > 0.6 ? "-" : ".", light[src] ? PALS[tint[src]][2] : "#96641e"),
+                       cx * CW, HORIZON + 6 + row * CH);
+    }
+  skyCtx.globalAlpha = 1;
+
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(sky, 0, 0);
+  glowCtx.clearRect(0, 0, glow.width, glow.height);
+  glowCtx.drawImage(sky, 0, 0, glow.width, glow.height);
+  ctx.globalCompositeOperation = "lighter";
+  ctx.drawImage(glow, 0, 0, W, H);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = "#3c3018";
+  ctx.fillRect(0, HORIZON, W, 2);
 }
 
-let target2026 = [];
-let target2027 = [];
-
-function buildTextTargets() {
-  const mainFontSize = Math.min(width * 0.22, 190);
-  target2026 = sampleTextPoints(String(yearFrom), mainFontSize);
-  target2027 = sampleTextPoints(String(yearTo), mainFontSize);
+// เสียงระเบิดพลุ (สังเคราะห์ด้วย Web Audio) เบาลงเมื่อเพลงเล่นอยู่
+let noise = null;
+function boom(r) {
+  const ac = getAudioCtx();
+  if (!ac || ac.state !== "running") return;
+  if (!noise) {
+    noise = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate);
+    const d = noise.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  const level = finalMusicStarted ? 0.3 : 1;
+  const now = ac.currentTime;
+  const play = (delay, dur, freq, vol) => {
+    const src = ac.createBufferSource(), f = ac.createBiquadFilter(), v = ac.createGain();
+    src.buffer = noise;
+    f.type = "lowpass"; f.frequency.value = freq;
+    v.gain.setValueAtTime(vol * level, now + delay);
+    v.gain.exponentialRampToValueAtTime(0.001, now + delay + dur);
+    src.connect(f).connect(v).connect(ac.destination);
+    src.start(now + delay, Math.random() * 0.5, dur);
+  };
+  play(0, 1.3, 400, r / 500);
+  for (let i = 0; i < r / 10; i++) play(rand(0.25, 1.3), 0.03, 6000, 0.08);
 }
 
-// --- DRAW HIGH-TECH CANNONS ---
-function drawCyberCannons() {
-  const cannonPositions = [
-    { x: width * 0.15, y: height + 10, angle: -Math.PI / 3.5 }, // Left Cannon
-    { x: width * 0.5,  y: height + 10, angle: -Math.PI / 2 },   // Center Cannon
-    { x: width * 0.85, y: height + 10, angle: -Math.PI / 1.4 }  // Right Cannon
-  ];
-
-  for (let pos of cannonPositions) {
-    ctx.save();
-    ctx.translate(pos.x, pos.y);
-
-    // Glow
-    ctx.shadowBlur = 20;
-    ctx.shadowColor = '#ff007f';
-
-    // Cannon Barrel
-    ctx.save();
-    ctx.rotate(pos.angle + Math.PI / 2);
-    const barrelGradient = ctx.createLinearGradient(-12, 0, 12, 0);
-    barrelGradient.addColorStop(0, '#a855f7');
-    barrelGradient.addColorStop(0.5, '#ffffff');
-    barrelGradient.addColorStop(1, '#ff007f');
-    ctx.fillStyle = barrelGradient;
-    ctx.fillRect(-12, -55, 24, 55);
-    
-    // Barrel Ring Accent
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(-14, -58, 28, 6);
-    ctx.restore();
-
-    // Cannon Dome Base
-    const baseGrad = ctx.createRadialGradient(0, 0, 5, 0, 0, 45);
-    baseGrad.addColorStop(0, '#ffffff');
-    baseGrad.addColorStop(0.5, '#a855f7');
-    baseGrad.addColorStop(1, '#1e0536');
-    ctx.fillStyle = baseGrad;
-    ctx.beginPath();
-    ctx.arc(0, 0, 45, Math.PI, 0, false);
-    ctx.fill();
-
-    ctx.restore();
-  }
-}
-
-// --- INIT SPECTACLE ---
-function initSpectacle(keepProgress = false) {
-  if (animFrameId) cancelAnimationFrame(animFrameId);
-
-  if (!keepProgress) {
-    progress = 0;
-    hasShotSound = false;
-    hasExplodedSound = false;
-    finalMusicStarted = false;
-  }
-  particles = [];
-  cannonballs = [];
-  fxBursts = [];
-
-  const targetX = width / 2;
-  const targetY = height / 2 - 20;
-
-  // 3 Cannonballs from Left, Center, Right
-  const origins = [
-    { x: width * 0.15, y: height - 30 },
-    { x: width * 0.5,  y: height - 30 },
-    { x: width * 0.85, y: height - 30 }
-  ];
-
-  for (let orig of origins) {
-    cannonballs.push({
-      x: orig.x,
-      y: orig.y,
-      startX: orig.x,
-      startY: orig.y,
-      targetX: targetX + (orig.x - width/2)*0.2, // Slightly spread targets
-      targetY: targetY,
-      radius: 7,
-      trail: []
-    });
-  }
-
-  const count = Math.max(target2026.length, target2027.length, 1200);
-  for (let i = 0; i < count; i++) {
-    const p26 = target2026[i % target2026.length] || { x: width/2, y: height/2 };
-    const p27 = target2027[i % target2027.length] || { x: width/2, y: height/2 };
-
-    const angle = Math.random() * Math.PI * 2;
-    const speed = Math.random() * 26 + 12; // Explosive Velocity
-
-    particles.push({
-      x: progress >= 1.4 ? p27.x : p26.x,
-      y: progress >= 1.4 ? p27.y : p26.y,
-      originX: p26.x,
-      originY: p26.y,
-      targetX: p27.x,
-      targetY: p27.y,
-      vx: Math.cos(angle) * speed,
-      vy: Math.sin(angle) * speed,
-      size: Math.random() * 2.5 + 1.2,
-      color: (() => { const r = Math.random(); return r < 0.4 ? '#ffffff' : r < 0.65 ? '#f3d163' : r < 0.85 ? '#ff66cc' : '#ff007f'; })(),
-      delay: (p27.x / Math.max(1, width)) * 0.3, // ประกอบจากซ้ายไปขวา
-      phase: Math.random() * Math.PI * 2
-    });
-  }
-
-  lastTime = performance.now();
-  loop();
-}
-
-// --- MAIN RENDER LOOP ---
-function loop() {
-  const now = performance.now();
-  const dt = Math.min(0.05, (now - lastTime) / 1000);
-  lastTime = now;
-
-  // Fast travel progress (~0.35s to hit target)
-  progress += dt * 0.45;
-
-  if (progress > 0.05 && !hasShotSound) {
-    playTripleShot();
-    hasShotSound = true;
-  }
-
-  // INSTANT IMPACT: Hits target at progress 0.28!
-  const IMPACT_THRESHOLD = 0.28;
-  const isExploded = progress >= IMPACT_THRESHOLD;
-
-  if (isExploded && !hasExplodedSound) {
-    playCannonExplosion();
-    hasExplodedSound = true;
-  }
-
-  if (progress >= 1.2 && !finalMusicStarted) {
-    finalMusicStarted = true;
-    playFinalThenAfter();
-  }
-
-  // Draw Starfield & Cannons
-  drawWhiteStarfield();
-  if (progress >= 1.2) updateMusicReactive(dt);
-  drawMusicBursts(dt);
-
-  // --- CHARGE-UP: วงแสงหดเข้าหาตัวเลขปี -> ระเบิดพร้อมแฟลชและคลื่นกระแทก ---
-  const cx0 = width / 2, cy0 = height / 2 - 20;
-  const maxR = Math.hypot(width, height) / 2;
-  const charge = Math.min(1, progress / IMPACT_THRESHOLD);
-  if (!isExploded) {
-    ctx.save();
-    ctx.lineWidth = 3;
-    for (let r = 0; r < 3; r++) {
-      const f = (charge * 1.6 + r / 3) % 1;
-      ctx.globalAlpha = Math.min(1, charge * 1.5) * f;
-      ctx.strokeStyle = r % 2 ? '#f3d163' : '#ff66cc';
-      ctx.shadowBlur = 20;
-      ctx.shadowColor = '#ff007f';
-      ctx.beginPath();
-      ctx.arc(cx0, cy0, maxR * (1 - f), 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.restore();
-  } else {
-    const since = progress - IMPACT_THRESHOLD;
-    ctx.save();
-    for (let r = 0; r < 3; r++) {
-      const sr = since - r * 0.06;
-      const al = 1 - sr * 2.2;
-      if (sr <= 0 || al <= 0) continue;
-      ctx.globalAlpha = al;
-      ctx.lineWidth = 8 - r * 2;
-      ctx.strokeStyle = r === 0 ? '#ffffff' : (r === 1 ? '#f3d163' : '#ff66cc');
-      ctx.shadowBlur = 30;
-      ctx.shadowColor = ctx.strokeStyle;
-      ctx.beginPath();
-      ctx.arc(cx0, cy0, sr * maxR * 3.2, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.restore();
-    const flash = 1 - since * 6;
-    if (flash > 0) {
-      ctx.save();
-      ctx.globalAlpha = flash * 0.85;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, width, height);
-      ctx.restore();
-    }
-  }
-
-  // --- PARTICLES: ปีเก่าสั่น -> ระเบิดหมุนวน -> ไหลวนเข้าประกอบเป็นปีใหม่จากซ้ายไปขวา ---
-  ctx.save();
-  const settled = progress >= 1.4;
-  const tNow = now / 1000;
-  for (let i = 0; i < particles.length; i++) {
-    const p = particles[i];
-
-    if (!isExploded) {
-      const jit = charge * 6; // สั่นแรงขึ้นก่อนระเบิด
-      p.x = p.originX + (Math.random() - 0.5) * jit;
-      p.y = p.originY + (Math.random() - 0.5) * jit;
-    } else if (progress < 0.52) {
-      const dx = p.x - cx0, dy = p.y - cy0; // กระจายออกพร้อมหมุนวน
-      p.x += p.vx - dy * 0.035;
-      p.y += p.vy + dx * 0.035;
-      p.vx *= 0.86;
-      p.vy *= 0.86;
-    } else if (progress >= 0.52 + p.delay) {
-      const dx = p.targetX - p.x, dy = p.targetY - p.y; // ไหลวนเข้าหาตำแหน่งเป้าหมาย
-      p.x += dx * 0.12 - dy * 0.05;
-      p.y += dy * 0.12 + dx * 0.05;
-    }
-
-    ctx.globalAlpha = 1;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-    ctx.fillStyle = p.color;
-    ctx.shadowBlur = 14;
-    ctx.shadowColor = '#ff007f';
-    ctx.fill();
-  }
-  ctx.restore();
-
-  // --- HAPPY NEW YEAR: ตัวอักษรเด้งขึ้นมาทีละตัว ---
-  const SUB_START = 0.95;
-  if (progress > SUB_START) {
-    const text = 'HAPPY NEW YEAR';
-    const mainFontSize = Math.min(width * 0.22, 190);
-    const subFontSize = Math.min(width * 0.08, 62);
-
-    ctx.save();
-    ctx.font = `900 ${subFontSize}px ${FONT_FAMILY}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.shadowBlur = 25;
-    ctx.shadowColor = '#a855f7';
-    const widths = [...text].map(c => ctx.measureText(c).width);
-    let x = width / 2 - widths.reduce((a, b) => a + b, 0) / 2;
-    const baseY = height / 2 + mainFontSize * 0.65;
-    for (let i = 0; i < text.length; i++) {
-      const a = Math.min(1, Math.max(0, (progress - SUB_START - i * 0.025) * 6));
-      if (a > 0) {
-        const ease = 1 - Math.pow(1 - a, 3);
-        ctx.globalAlpha = ease;
-        ctx.fillStyle = i % 2 ? '#ff66cc' : '#f3d163';
-        ctx.fillText(text[i], x, baseY + (1 - ease) * 50);
-      }
-      x += widths[i];
-    }
-    ctx.restore();
-  }
-
-  if (!finaleDone) {
-    animFrameId = requestAnimationFrame(loop); // วนต่อไปตลอดที่เพลงยังเล่น เพื่อให้ขยับตามเสียง
-  }
+function finaleLoop() {
+  const t = showTime();
+  spawnMusicBursts(t);
+  for (const b of bursts) if (!b.boomed && b.t <= t) { b.boomed = true; if (t - b.t < 0.3) boom(b.r); }
+  bursts = bursts.filter(b => t - b.t < 1.9);
+  drawShow(t);
+  if (!finaleDone) animFrameId = requestAnimationFrame(finaleLoop);
 }
 
 function startFinale() {
@@ -1468,31 +1251,28 @@ function startFinale() {
   document.getElementById("bg-video")?.pause();
 
   canvas.style.display = "block";
-  const render = keepProgress => {
-    width = canvas.width = window.innerWidth;
-    height = canvas.height = window.innerHeight;
-    createWhiteStarfield();
-    buildTextTargets();
-    initSpectacle(keepProgress);
-  };
-  const fontReady = document.fonts.load("900 100px Inter").catch(() => {});
-  const timeout = new Promise(done => setTimeout(done, 800));
-  Promise.race([fontReady, timeout]).then(() => {
-    render(false);
-    finaleResizeHandler = () => render(true);
-    window.addEventListener("resize", finaleResizeHandler);
+  words = buildWords(yearTo);
+  bursts = SHOW.map(s => makeBurst(...s));
+  fallStart = null;
+  lastBurstAt = 9;
+  syncIdx.final = 0; syncIdx.after = 0;
+  finalMusicStarted = false;
+  showStart = performance.now();
+  finaleLoop();
 
-    // ถ้าแท็บถูกซ่อน requestAnimationFrame จะหยุดทำงาน เสียงฉากจบจึงไม่ดัง
-    // ตัวสำรองนี้จะยิงเสียงตามเวลาเดิม (ถ้าอนิเมชันเล่นปกติ ธงจะเป็น true แล้ว จึงไม่ซ้ำ)
-    bgTimers.setTimeout(() => { if (!hasShotSound) { hasShotSound = true; playTripleShot(); } }, 120);
-    bgTimers.setTimeout(() => { if (!hasExplodedSound) { hasExplodedSound = true; playCannonExplosion(); } }, 650);
-    bgTimers.setTimeout(() => { if (!finalMusicStarted) { finalMusicStarted = true; playFinalThenAfter(); } }, 2700);
-  });
+  // ใช้ bgTimers เพื่อให้เพลงเริ่มตรงเวลาแม้แท็บถูกซ่อน
+  bgTimers.setTimeout(() => { if (!finalMusicStarted) { finalMusicStarted = true; playFinalThenAfter(); } }, MUSIC_START * 1000);
 }
 
 // =========================================================
-// เล่นจบทั้งหมด -> ค่อยๆ ซีดหาย -> กลับหน้านับถอยหลัง ตั้งเป้าหมายเป็นปีถัดไป (2028)
+// เพลงจบ -> ตัวอักษรร่วง -> ค่อยๆ ซีดหาย -> กลับหน้านับถอยหลังปีถัดไป
 // =========================================================
+function endFinale() {
+  if (!isFinale || fallStart !== null) return;
+  fallStart = showTime();
+  bgTimers.setTimeout(finishFinale, 1600); // รอให้ตัวอักษรร่วงจนหมด
+}
+
 function finishFinale() {
   if (!isFinale || finaleDone) return;
   finaleDone = true; // หยุดวาดฉากจบ
@@ -1505,12 +1285,11 @@ function resetToNextYear() {
   if (!isFinale) return;
   bgTimers.clear(overlapTimer);
   cancelAnimationFrame(animFrameId);
-  if (finaleResizeHandler) { window.removeEventListener("resize", finaleResizeHandler); finaleResizeHandler = null; }
   [finalMusic, afterMusic, voiceAudio].forEach(a => { try { a.pause(); a.currentTime = 0; } catch (e) {} });
   canvas.style.display = "none";
   canvas.style.opacity = "";
   canvas.style.transition = "";
-  fxBursts = []; musicPulse = 0; musicEnv = 0; syncIdx.final = 0; syncIdx.after = 0;
+  bursts = [];
 
   // ปีถัดไป: 2026->2027 จบแล้ว => นับถอยหลังไป 1 ม.ค. 2028
   yearFrom = yearTo;

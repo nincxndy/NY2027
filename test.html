@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Happy New Year 2027</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100vh; height: 100dvh; object-fit: contain; cursor: pointer; }
+  #sound { position: fixed; right: 12px; top: 12px; padding: 8px 14px; border: 1px solid #6a5424;
+           border-radius: 20px; background: #140f04cc; color: #e6c850; font: 14px sans-serif; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1280" height="720"></canvas>
+<button id="sound">🔇 เปิดเสียง</button>
+<script>
+const W = 1280, H = 720, CW = 6, CH = 8, COLS = Math.ceil(W / CW), ROWS = 76;
+const HORIZON = ROWS * CH + 6, DUR = 11;
+const PALS = [
+  ["#78400e", "#cd7823", "#ffbc50", "#ffecbe"],   // ทอง
+  ["#6e0808", "#b91414", "#ff2d28", "#ff8c78"],   // แดง
+  ["#6e1e3c", "#c8466e", "#ff78a5", "#ffcddc"]    // ชมพู
+];
+// show(): เวลา, x, y, รัศมี, สี (0 ทอง, 1 แดง, 2 ชมพู), รูปทรง
+const SHOW = [
+  [0.70,  640, 238, 246, 0, "ball"],
+  [1.35,  360, 274, 162, 1, "ring"],
+  [1.55,  938, 216, 144, 0, "ball"],
+  [2.10,  664, 151, 128, 2, "ball"],
+  [2.45,  342, 180, 144, 0, "ball"],
+  [2.60,  885, 302, 170, 0, "ball"],
+  [3.20,  640, 274, 280, 0, "ball"],
+  [4.70,  202, 108,  72, 1, "ring"],
+  [4.80, 1078, 108,  72, 1, "ring"],
+  [5.70,  202, 115,  76, 0, "ball"],
+  [5.80, 1078, 115,  76, 0, "ball"],
+  [6.20,  255, 324, 162, 0, "ring"],
+  [6.40, 1025, 324, 162, 0, "ring"],
+  [7.20,  640, 317, 332, 1, "ring"],
+  [8.20,  640, 317, 357, 0, "ball"],
+  [8.45,  220,  94,  76, 2, "ball"],
+  [8.55, 1060,  94,  76, 2, "ball"]
+];
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const bursts = SHOW.map(([t, x, y, r, col, shape]) => {
+  const n = Math.floor(60 + r * 0.45);
+  const sparks = Array.from({ length: n }, (_, i) => {
+    const a = i / n * Math.PI * 2 + rand(-0.04, 0.04);
+    const s = r * (shape === "ring" ? rand(0.9, 1.02) : rand(0.3, 1));
+    return [Math.cos(a) * s, Math.sin(a) * s];
+  });
+  return { t, x, y, col, sparks };
+});
+
+function makeCanvas(w, h) {
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  return c;
+}
+
+// ---------- ตัวอักษรข้อความ ----------
+const words = (() => {
+  const mask = makeCanvas(W, HORIZON), m = mask.getContext("2d");
+  m.fillStyle = "#fff";
+  m.textAlign = "center";
+  m.textBaseline = "alphabetic";
+  m.font = "bold 150px Arial, Helvetica, sans-serif";
+  for (const [text, cy, width, height] of [["HAPPY", 170, 500, 120], ["NEW YEAR", 310, 720, 120], ["2027", 472, 600, 156]]) {
+    const b = m.measureText(text);
+    const tw = b.actualBoundingBoxLeft + b.actualBoundingBoxRight;
+    const th = b.actualBoundingBoxAscent + b.actualBoundingBoxDescent;
+    m.save();
+    m.translate(W / 2 - width / 2, cy - height / 2);
+    m.scale(width / tw, height / th);
+    m.fillText(text, b.actualBoundingBoxLeft, b.actualBoundingBoxAscent);
+    m.restore();
+  }
+  const px = m.getImageData(0, 0, W, HORIZON).data, list = [];
+  for (let cy = 0; cy < ROWS; cy++)
+    for (let cx = 0; cx < COLS; cx++) {
+      let sum = 0;
+      for (let y = 0; y < CH; y++)
+        for (let x = 0; x < CW; x++) sum += px[((cy * CH + y) * W + cx * CW + x) * 4 + 3];
+      if (sum / (CW * CH) > 110) list.push([cx, cy, "@#%08"[Math.floor(Math.random() * 5)]]);
+    }
+  return list;
+})();
+
+// ---------- แคชรูปตัวอักษร ----------
+const cache = new Map();
+function glyph(ch, color) {
+  const key = ch + color;
+  if (!cache.has(key)) {
+    const c = makeCanvas(CW, CH), g = c.getContext("2d");
+    g.font = "bold 9px 'DejaVu Sans Mono', Menlo, Consolas, monospace";
+    g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillStyle = color;
+    g.fillText(ch, CW / 2, CH / 2);
+    cache.set(key, c);
+  }
+  return cache.get(key);
+}
+
+function stroke(vx, vy) {
+  const a = (Math.atan2(vy, vx) * 180 / Math.PI + 180) % 180;
+  return a < 22 || a > 158 ? "-" : a < 68 ? "\\" : a < 112 ? "|" : "/";
+}
+
+function frameCells(t) {
+  const cells = new Map();
+  function put(cx, cy, ch, level, col) {
+    cx = Math.floor(cx); cy = Math.floor(cy);
+    if (cx < 0 || cx >= COLS || cy < 0 || cy >= ROWS || level <= 0.08) return;
+    const key = cy * COLS + cx, old = cells.get(key);
+    if (!old || level > old.level) cells.set(key, { cx, cy, ch, level: Math.min(level, 1), col });
+  }
+
+  // จรวดพุ่งขึ้น
+  for (const [bt, x, y, , col] of SHOW) {
+    const u = (t - (bt - 0.7)) / 0.7;
+    if (u < 0 || u >= 1) continue;
+    for (let k = 0; k < 26; k++) {
+      const v = u - k * 0.012;
+      if (v < 0) break;
+      const py = HORIZON + (y - HORIZON) * (1 - (1 - v) ** 2);
+      put((x + Math.sin(v * 9 + bt) * 4) / CW, py / CH, k < 3 ? "@" : "|", 1 - k / 28, col);
+    }
+  }
+
+  // ประกายพลุและหาง
+  for (const b of bursts) {
+    const age = t - b.t;
+    if (age < 0 || age >= 1.9) continue;
+    const fade = (1 - age / 1.9) ** 0.7;
+    for (let k = 0; k < 14; k++) {
+      const a = age - k * 0.028;
+      if (a < 0) break;
+      const d = (1 - Math.exp(-3.2 * a)) / 1.15;
+      b.sparks.forEach(([vx, vy], i) => {
+        if (k > 3 && (i + k + Math.floor(t * 24)) % 7 === 0) return;
+        const ch = k === 0 ? "@" : k < 10 ? stroke(vx, vy) : ".";
+        put((b.x + vx * d) / CW, (b.y + vy * d + 38 * a * a) / CH, ch, fade * (1 - k / 16), b.col);
+      });
+    }
+  }
+
+  // ข้อความ: กระจายจากกลาง ค้างไว้ แล้วร่วงลง
+  if (t > 3.45) words.forEach(([cx, cy, ch], i) => {
+    if (t < 9.5) {
+      const u = Math.min(1, Math.max(0, (t - 3.45 - (i % 37) * 0.008) / 0.7));
+      const e = 1 - (1 - u) ** 3;
+      const shimmer = 0.86 + 0.14 * Math.sin(t * 7 + cx * 0.35 + cy * 0.2);
+      put(Math.round(COLS / 2 + (cx - COLS / 2) * e), Math.round(310 / CH + (cy - 310 / CH) * e),
+          ch, shimmer * Math.min(1, u * 2), 0);
+    } else {
+      const a = Math.max(0, t - 9.5 - (i % 23) * 0.012);
+      put(cx, cy + (10 + (i * 13) % 31) * a * a, a > 0.15 ? "|" : ch, 1 - a / 1.25, 0);
+    }
+  });
+  return cells;
+}
+
+// ---------- วาดภาพ ----------
+const canvas = document.getElementById("c"), ctx = canvas.getContext("2d");
+const sky = makeCanvas(W, H), s = sky.getContext("2d");
+const glow = makeCanvas(Math.round(W / 6), H / 6), g = glow.getContext("2d");
+
+function draw(t) {
+  const cells = frameCells(t);
+  const light = new Array(COLS).fill(0), tint = new Array(COLS).fill(0);
+  s.clearRect(0, 0, W, H);
+  for (const { cx, cy, ch, level, col } of cells.values()) {
+    s.globalAlpha = 0.45 + 0.55 * level;
+    s.drawImage(glyph(ch, PALS[col][Math.min(3, Math.floor(level * 4))]), cx * CW, cy * CH);
+    light[cx] += level; tint[cx] = col;
+  }
+  // เงาสะท้อนน้ำ
+  for (let row = 0; row < 10; row++)
+    for (let cx = 8; cx < COLS - 8; cx++) {
+      const wave = Math.sin(cx * 0.55 + row * 2.3 + t * 4) + Math.sin(cx * 0.17 - row + t * 2);
+      if (wave < 0.1) continue;
+      const src = Math.min(COLS - 1, Math.max(0, Math.floor(cx + Math.sin(t * 3 + row * 1.7 + cx * 0.13) * 4)));
+      const power = Math.min(1, light[src] / 12);
+      s.globalAlpha = Math.min(1, (0.55 + 0.65 * power) * (1 - row / 18));
+      s.drawImage(glyph(wave > 1.1 ? "=" : wave > 0.6 ? "-" : ".", light[src] ? PALS[tint[src]][2] : "#96641e"),
+                  cx * CW, HORIZON + 6 + row * CH);
+    }
+  s.globalAlpha = 1;
+
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(sky, 0, 0);
+  g.clearRect(0, 0, glow.width, glow.height);
+  g.drawImage(sky, 0, 0, glow.width, glow.height);
+  ctx.globalCompositeOperation = "lighter";
+  ctx.drawImage(glow, 0, 0, W, H);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = "#3c3018";
+  ctx.fillRect(0, HORIZON, W, 2);
+
+}
+
+// ---------- เสียง (สังเคราะห์ด้วย Web Audio) ----------
+let audio = null, noise = null;
+function boom(r) {
+  if (!audio || audio.state !== "running") return;
+  const now = audio.currentTime;
+  const play = (delay, dur, freq, vol) => {
+    const src = audio.createBufferSource(), f = audio.createBiquadFilter(), v = audio.createGain();
+    src.buffer = noise;
+    f.type = "lowpass"; f.frequency.value = freq;
+    v.gain.setValueAtTime(vol, now + delay);
+    v.gain.exponentialRampToValueAtTime(0.001, now + delay + dur);
+    src.connect(f).connect(v).connect(audio.destination);
+    src.start(now + delay, Math.random() * 0.5, dur);
+  };
+  play(0, 1.3, 400, r / 500);
+  for (let i = 0; i < r / 10; i++) play(rand(0.25, 1.3), 0.03, 6000, 0.08);
+}
+
+const button = document.getElementById("sound");
+button.onclick = async () => {
+  if (!audio) {
+    audio = new (window.AudioContext || window.webkitAudioContext)();
+    noise = audio.createBuffer(1, audio.sampleRate * 2, audio.sampleRate);
+    const d = noise.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    await audio.resume();
+  } else {
+    await (audio.state === "running" ? audio.suspend() : audio.resume());
+  }
+  button.textContent = audio.state === "running" ? "🔊 ปิดเสียง" : "🔇 เปิดเสียง";
+};
+
+// ---------- ลูปหลัก (แตะจอเพื่อเริ่มใหม่) ----------
+let start = performance.now(), last = 0;
+canvas.onclick = () => { start = performance.now(); last = 0; };
+function loop(now) {
+  const t = (Math.max(0, now - start) / 1000) % DUR;
+  if (t < last) last = 0;
+  for (const [bt, , , r] of SHOW) if (bt > last && bt <= t) boom(r);
+  last = t;
+  draw(t);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
